@@ -85,6 +85,7 @@ static const setting_def DEFS[] = {
     { "map-marker-size", "Map marker size %", C_MARK_SIZE, 2, 1 },     /* Remastered: the aircraft on the moving map; applied at once */
     { "map-marker-angle", "Map marker angle", C_MARK_ANGLE, 4, 1 },
     { "remaster-view", "Remastered view", C_VIEW,         0, 1 },     /* Remastered: wide (fills a wide window) or 4:3 (the original's framing); applied at once */
+    { "cockpit-overlay", "Extended cockpit", C_YESNO,    1, 1 },     /* widescreen Remastered: overlay/extended_cockpit.png when the front cockpit is shown; applied at once */
     { "pick-order", "Far object order", C_PICKORD,    0, 1 },     /* Remastered: exact (the game's own order) or fast (cheaper by about 0.65 ms a frame); applied at once */     /* Remastered: how far the small dark ground dots are drawn; applied at once */
     { "present-scale", "Picture detail",  C_PSCALE,       0, 0 },     /* fine pixels per original pixel; auto fits the display */
     { "present-line-width", "Line width",  C_WIDTH,        0, 0 },
@@ -138,6 +139,7 @@ const char *settings_description(const char *key)
         { "map-marker-size", "Remastered only: the size of your aircraft's triangle on the cockpit map. 100 is as long as the original's marker." },
         { "map-marker-angle", "Remastered only: the angle at the nose of your aircraft's triangle on the cockpit map, in degrees. Smaller is thinner; 40 is closest to the original's marker." },
         { "remaster-view", "Remastered only: Wide fills a wide window with a wider view of the world. 4:3 keeps the original's framing, with black bars at the sides of a wide window; the picture is still redrawn without the original's road and coastline jitter." },
+        { "cockpit-overlay", "Widescreen Remastered only: draws overlay/extended_cockpit.png beside the 4:3 cockpit when looking forward from the cockpit. Ctrl+Alt+O also switches this immediately." },
         { "dot-distance", "Remastered only: how far the small dark dots that add detail to plain ground are drawn. Original keeps the game's own reach; each step reaches one scale coarser, up to Maximum. Far lights and buildings follow Draw distance instead." },
         { "present-scale", "Sets render resolution as a multiplier on the original 320 x 200 picture: 3 draws three pixels per original pixel on each axis (960 x 600), 9 draws 2880 x 1800. The size is shown beside the number. Auto fits the display. Higher values cost more CPU time." },
         { "present-line-width", "Changes fine-line thickness. Auto scales the width with resolution." },
@@ -188,7 +190,7 @@ static int fix_height(const settings_state *s, int index)
 int settings_group(const char *key)
 {
     static const char *const audio[] = { "sound", "music-source", "sound-source", "roland", "adlib-effects", "speaker", "opl", NULL };
-    static const char *const video[] = { "presentation", "scale", "fullscreen", "crt", "crt-scanlines", "crt-lines", "crt-beam", "crt-mask", "crt-mask-type", "crt-brightness", "crt-glow", "crt-curve", "colourblind", "subtitles", "no-aspect", "draw-distance", "dot-distance", "model-detail", "far-light-size", "map-marker-size", "map-marker-angle", "pick-order", "remaster-view", "present-scale", "present-line-width", "present-age", NULL };
+    static const char *const video[] = { "presentation", "scale", "fullscreen", "crt", "crt-scanlines", "crt-lines", "crt-beam", "crt-mask", "crt-mask-type", "crt-brightness", "crt-glow", "crt-curve", "colourblind", "subtitles", "no-aspect", "draw-distance", "dot-distance", "model-detail", "far-light-size", "map-marker-size", "map-marker-angle", "pick-order", "remaster-view", "cockpit-overlay", "present-scale", "present-line-width", "present-age", NULL };
     for (int i = 0; video[i]; ++i) if (!strcmp(key, video[i])) return SETTINGS_VIDEO;
     static const char *const advanced[] = { "timing", "ips", "sim-hz", "engine", NULL };
     for (int i = 0; audio[i]; ++i) if (!strcmp(key, audio[i])) return SETTINGS_AUDIO;
@@ -272,6 +274,7 @@ char **settings_restart_args(const settings_state *s, char **original, const cha
                                              (s->preserve_sound && k==sound)) {
             if (!strncmp(a,"--",2) && !strcmp(a+2,DEFS[k].key)) remove=1;
             if (!strcmp(DEFS[k].key,"adlib-effects") && !strcmp(a,"--no-adlib-effects")) remove=1;
+            if (!strcmp(DEFS[k].key,"cockpit-overlay") && !strcmp(a,"--no-cockpit-overlay")) remove=1;
             if (!strcmp(DEFS[k].key,"presentation") && !strcmp(a,"--present")) remove=1;
             if (!strcmp(DEFS[k].key,"fixes") && !strcmp(a,"--fix")) remove=1;
         }

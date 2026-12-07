@@ -105,6 +105,7 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
 /* Primitives collected for the frame being drawn, and frames completed. */
 size_t remaster_live_prims(const remaster_live *r);
 size_t remaster_live_done_prims(const remaster_live *r);      /* the last completed frame's */
+int remaster_live_cockpit_shown(const remaster_live *r);      /* 1 when the last completed frame shows the front cockpit */
 /* Piece 2 (docs/gpu-compositor.md): a deep copy of the last completed frame's primitives and origin, and the check that blends two such frames (the game's copy at t = 0 and t = 1)
  * at t and compares the result with the copy's own frame at t: the screen-space error of the blended vertices. */
 typedef struct remaster_frame_copy remaster_frame_copy;

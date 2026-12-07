@@ -61,6 +61,12 @@ if ($InstallDir) {
     New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
     $files = @(Get-ChildItem -LiteralPath $build -File | Where-Object { $_.Name -eq 'f117a.exe' -or $_.Extension -in '.dll','.dxil' })
     foreach ($file in $files) { Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $InstallDir $file.Name) -Force }
+    $ovSrc = Join-Path $build 'overlay\extended_cockpit.png'
+    if (Test-Path -LiteralPath $ovSrc) {
+        $ovDst = Join-Path $InstallDir 'overlay'
+        New-Item -ItemType Directory -Force -Path $ovDst | Out-Null
+        Copy-Item -LiteralPath $ovSrc -Destination (Join-Path $ovDst 'extended_cockpit.png') -Force
+    }
     $exe = Join-Path $InstallDir 'f117a.exe'
     if (-not (Test-Path -LiteralPath $exe)) { throw 'Installing the game executable failed.' }
     if (-not $LauncherInstall) {

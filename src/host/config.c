@@ -17,7 +17,7 @@ static const char *const VALUED[] = {
 static const char *const PATHS[] = {
     "data", "save", "log", "record", "replay", "audio-queue-log", "audio-dump", "mt32-control",
     "mt32-pcm", "mt32-roms", "coverage", "present-log", "mac-sounds", "screenshots", NULL };
-static const char *const SWITCHES[] = { "fullscreen", "no-aspect", "no-record", "crt", "crt-mask", "crt-glow", "subtitles", "adlib-effects", NULL };
+static const char *const SWITCHES[] = { "fullscreen", "no-aspect", "no-record", "crt", "crt-mask", "crt-glow", "subtitles", "adlib-effects", "cockpit-overlay", NULL };
 
 static int in(const char *const *list, const char *s)
 {
@@ -129,6 +129,9 @@ int config_merge(const char *text, const char *dir, int argc, char **argv,
             if (on && !push(&v, &n, &cap, dup_n(opt, strlen(opt)))) return fail(err, err_size, line, "out of memory", NULL);
             if (!on && !strcmp(key, "adlib-effects")) {      /* on by default with Roland: "no" has to be said */
                 if (!push(&v, &n, &cap, dup_n("--no-adlib-effects", 18))) return fail(err, err_size, line, "out of memory", NULL);
+            }
+            if (!on && !strcmp(key, "cockpit-overlay")) {    /* on by default: "no" has to be said */
+                if (!push(&v, &n, &cap, dup_n("--no-cockpit-overlay", 20))) return fail(err, err_size, line, "out of memory", NULL);
             }
             continue;
         }

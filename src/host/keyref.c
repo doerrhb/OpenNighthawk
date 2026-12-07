@@ -77,13 +77,13 @@ static const keyref_row PAGE3[] = {
 };
 static const keyref_row PAGE4[] = {
     { NULL, "THIS PROGRAM" },
-    { "Menu (anywhere)", "` (tilde)" },
+    { "Menu open / close", "` (tilde)" },
     { "Other tab in the menu", "Tab" },
     { "Settings menu", "Ctrl+Alt+S" },
     { "This key list", "Ctrl+Alt+K" },
     { "Turn its pages", "left / right arrow" },
-    { "Close the list or menu", "`" },
     { "Pause the game", "Ctrl+Alt+P" },
+    { "Extended cockpit", "Ctrl+Alt+O" },
     { "Full screen on / off", "Alt+Enter" },
     { "Quit", "Ctrl+Alt+F12" },
     { NULL, "WATCHING A SAVED FLIGHT" },

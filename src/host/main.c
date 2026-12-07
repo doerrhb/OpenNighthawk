@@ -308,6 +308,9 @@ static uint32_t *g_wpix;
 static int g_ww, g_wh;
 static int g_wide_shown;               /* the last presented picture was the wide one: the mouse maps through it */
 static int g_wide_filled;              /* g_wpix holds the picture composed this time */
+static int g_wide_cockpit;             /* the wide picture's frame shows the front cockpit */
+static int g_cockpit_overlay = 1;      /* --cockpit-overlay / --no-cockpit-overlay (Ctrl+Alt+O): draw overlay/extended_cockpit.png in widescreen */
+static SDL_Texture *g_cockpit_tex;     /* loaded from overlay/extended_cockpit.png */
 /* Piece 3 (F117_GPU_PRESENT=1, docs/gpu-compositor.md): the renderer is an SDL GPU renderer on the compositor's own device and the compositor writes the finished picture into two
  * textures that are wrapped as renderer textures and drawn with no readback; g_wpix then holds nothing unless a readback is asked for (hash, shots, CRT filters, verification). */
 static gpu_compose *g_gpu;
@@ -546,6 +549,7 @@ static const uint8_t *remaster_apply_ex(const uint8_t *hi, const uint8_t *dac, i
     const uint64_t t0 = SDL_GetPerformanceCounter();
     const int composed = remaster_live_compose(src, &H.m, g_scale, hi, g_live.shown_tag, dac, g_rbuf, g_rrgb, g_rmask, ww, ww ? g_wpix : NULL);
     g_wide_filled = composed && ww;
+    g_wide_cockpit = g_wide_filled ? remaster_live_cockpit_shown(src) : 0;
     {   /* R53 diagnostic (F117_WIDE_LOG): when the picture switches between the Remastered composite and the game's own, and why */
         static int wl = -1, last = -1; if (wl < 0) wl = getenv("F117_WIDE_LOG") != NULL;
         const int now = composed ? (ww ? 2 : 1) : 0;
@@ -2115,6 +2119,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--subtitles")) g_subtitles = 1;
         else if (!strcmp(a, "--adlib-effects")) g_adlib_effects = 1;
         else if (!strcmp(a, "--no-adlib-effects")) g_adlib_effects = 0;
+        else if (!strcmp(a, "--cockpit-overlay")) g_cockpit_overlay = 1;
+        else if (!strcmp(a, "--no-cockpit-overlay")) g_cockpit_overlay = 0;
         else if (!strcmp(a, "--mac-sounds") && v) { mac_sounds_path=v;g_mac = macsound_load(v, AUDIO_RATE); if (!g_mac) fprintf(stderr, "--mac-sounds: no NNN.wav recordings in %s\n", v); i++; }
         else if (!strcmp(a, "--music-source") && v) { g_source[SP_MUSIC] = parse_source_option(a, v); i++; }
         else if (!strcmp(a, "--sound-source") && v) { g_source[SP_SOUND] = parse_source_option(a, v); i++; }
@@ -2312,7 +2318,7 @@ int main(int argc, char **argv)
                 "             [--crt] [--crt-scanlines 0|25|50|75|100] [--crt-lines 200|240|400|480] [--crt-beam sharp|soft|bloom]\n"
                 "             [--crt-mask] [--crt-mask-type aperture|slot|shadow] [--crt-brightness 100|115|130|145] [--crt-glow] [--crt-curve off|subtle|medium]\n"
                 "             [--colourblind off|protanopia|deuteranopia|tritanopia] [--subtitles]\n"
-                "             [--screenshots DIR] [--mac-sounds DIR] [--music-source default|mac|dos] [--sound-source default|mac|dos] [--adlib-effects | --no-adlib-effects]\n"
+                "             [--screenshots DIR] [--mac-sounds DIR] [--music-source default|mac|dos] [--sound-source default|mac|dos] [--adlib-effects | --no-adlib-effects] [--cockpit-overlay | --no-cockpit-overlay]\n"
                 "             [--remap A:B] [--pad-deadzone N] [--pad-fire1 N] [--pad-fire2 N] [--pad-invert-x Y|N] [--pad-invert-y Y|N] [--pad-keys B:KEY,...]\n"
                 "             [--mt32-seed N] [--coverage FILE] [--replay-fixes log|cli]\n"
                 "             [--audio-dump FILE] [--present scan|replay|interp|rerun] [--present-scale N]\n"
@@ -2482,6 +2488,24 @@ int main(int argc, char **argv)
         fine_pixels = (uint32_t *)malloc(sizeof *fine_pixels * 320 * g_scale * 200 * g_scale);
         if (tex_fine) SDL_SetTextureScaleMode(tex_fine, SDL_SCALEMODE_LINEAR);
     }
+    {
+        char ov_path[1024];
+        const char *base = SDL_GetBasePath();
+        SDL_Surface *ov_sf = NULL;
+        if (base) {
+            snprintf(ov_path, sizeof ov_path, "%soverlay/extended_cockpit.png", base);
+            ov_sf = SDL_LoadPNG(ov_path);
+        }
+        if (!ov_sf) ov_sf = SDL_LoadPNG("overlay/extended_cockpit.png");
+        if (ov_sf) {
+            g_cockpit_tex = SDL_CreateTextureFromSurface(ren, ov_sf);
+            if (g_cockpit_tex) {
+                SDL_SetTextureBlendMode(g_cockpit_tex, SDL_BLENDMODE_BLEND);
+                SDL_SetTextureScaleMode(g_cockpit_tex, SDL_SCALEMODE_LINEAR);
+            }
+            SDL_DestroySurface(ov_sf);
+        }
+    }
     /* the settings menu's overlay: transparent, drawn over the game's picture while the menu is open */
     SDL_Texture *tex_menu = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 640, 400);
     if (tex_menu) {
@@ -2502,7 +2526,8 @@ int main(int argc, char **argv)
         inputlog_read_header(replay, &ips, &time_us);
         if (!inputlog_read_cadence(replay, &sim_hz)) {
             fprintf(stderr, "%s has an invalid simulation cadence\n", replay);
-            SDL_Quit(); return 2;
+            if (g_cockpit_tex) { SDL_DestroyTexture(g_cockpit_tex); g_cockpit_tex = NULL; }
+    SDL_Quit(); return 2;
         }
         char ids[256];
         inputlog_read_fixes(replay, ids, sizeof ids);
@@ -2513,7 +2538,8 @@ int main(int argc, char **argv)
             fixes_enabled(before, sizeof before);
             if (!fixes_enable_list(ids)) {
                 fprintf(stderr, "%s names an unknown fix: %s\n", replay, ids);
-                SDL_Quit(); return 2;
+                if (g_cockpit_tex) { SDL_DestroyTexture(g_cockpit_tex); g_cockpit_tex = NULL; }
+    SDL_Quit(); return 2;
             }
             fixes_enabled(after, sizeof after);
             /* a replay runs the fixes its log records so that it reproduces the session; --fix and --fixes only add to them */
@@ -3203,6 +3229,7 @@ int main(int argc, char **argv)
                         settings_mark_saved(&g_set, "dot-distance", g_dot_choice);
                         settings_mark_saved(&g_set, "pick-order", g_pick_choice);
                         settings_mark_saved(&g_set, "remaster-view", g_view_choice);
+                        settings_mark_saved(&g_set, "cockpit-overlay", g_cockpit_overlay ? "yes" : "no");
                         settings_mark_saved(&g_set, "model-detail", g_detail_choice);
                         settings_mark_saved(&g_set, "far-light-size", g_far_light_choice);
                         settings_mark_saved(&g_set, "map-marker-size", g_marker_size_choice);
@@ -3321,6 +3348,7 @@ int main(int argc, char **argv)
                             for (int i = 0; i < n; i++) {
                                 if (!strcmp(d[i].key, "pick-order")) { rerun_set_pick_order(!strcmp(settings_value(&g_set, i), "fast")); g_pick_choice = d[i].choices[g_set.value[i]]; }
                                 if (!strcmp(d[i].key, "remaster-view")) g_view_choice = d[i].choices[g_set.value[i]];
+                                if (!strcmp(d[i].key, "cockpit-overlay")) g_cockpit_overlay = !strcmp(settings_value(&g_set, i), "yes");
                                 if (!strcmp(d[i].key, "model-detail")) { g_detail_choice = d[i].choices[g_set.value[i]]; remaster_scene_set_full_detail(!strcmp(g_detail_choice, "full")); }
                                 if (!strcmp(d[i].key, "far-light-size")) { g_far_light_choice = d[i].choices[g_set.value[i]]; remaster_live_set_far_light_size(!strcmp(g_far_light_choice, "perspective")); }
                                 if (!strcmp(d[i].key, "map-marker-size")) { g_marker_size_choice = d[i].choices[g_set.value[i]]; hud_overlay_map_marker_size(atoi(settings_value(&g_set, i))); }
@@ -3385,6 +3413,12 @@ int main(int argc, char **argv)
                         paused = !paused;
                         if (paused) pause_began = SDL_GetTicksNS();
                         else paused_ns += SDL_GetTicksNS() - pause_began;
+                        break;
+                    }
+                    if (ev.key.scancode == SDL_SCANCODE_O) {
+                        g_cockpit_overlay = !g_cockpit_overlay;
+                        g_shot_note = g_cockpit_overlay ? "Extended cockpit on" : "Extended cockpit off";
+                        g_shot_note_until = SDL_GetTicks() + 1800;
                         break;
                     }
                 }
@@ -4408,6 +4442,8 @@ int main(int argc, char **argv)
         } else {
             SDL_RenderTexture(ren, show, &srcf, &dstv);
         }
+        if (wide && g_cockpit_overlay && g_wide_cockpit && g_cockpit_tex)
+            SDL_RenderTexture(ren, g_cockpit_tex, NULL, &dstv);
         if (!g_set.open && !ref_open) tabs_on = 0;
         if (g_set.open && tex_menu) {
             memset(menu_pixels, 0, sizeof menu_pixels);
@@ -4671,6 +4707,7 @@ int main(int argc, char **argv)
     if (g_crt_gpu_state) { SDL_DestroyGPURenderState(g_crt_gpu_state); g_crt_gpu_state = NULL; }
     if (g_crt_gpu_shader && g_crt_gpu_dev) { SDL_ReleaseGPUShader(g_crt_gpu_dev, g_crt_gpu_shader); g_crt_gpu_shader = NULL; }
     if(getenv("F117_SETTINGS_TRACE"))fprintf(stderr,"[settings-exit] child=%d rc=%d\n",g_settings_child,H.audio_failed ? 1 : 0);
+    if (g_cockpit_tex) { SDL_DestroyTexture(g_cockpit_tex); g_cockpit_tex = NULL; }
     SDL_Quit();
     return H.audio_failed ? 1 : 0;
 }

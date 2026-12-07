@@ -33,7 +33,7 @@ struct remaster_frame_copy {
     int have_band, window[4], complete;
     long hud_at;
     int16_t cam[12]; int have_cam;          /* reprojection (F117_STAGE2_REPROJECT): the view matrix at DS:7B28 (9 words) and heading, pitch, roll (2DEE..2DF2) the copy drew with */
-    uint32_t eye[2]; int height, forward;
+    uint32_t eye[2]; int height, forward, cockpit;
     projectile_scene projectiles;
 };
 #ifdef _WIN32
@@ -192,7 +192,7 @@ struct remaster_live {
     int staged_have_band, have_staged, staged_origin[2], staged_window[4], staged_complete;
     int16_t staged_cam[12]; int staged_have_cam;
     uint32_t eye[2], done_eye[2], staged_eye[2];
-    int height, done_height, staged_height, forward, done_forward, staged_forward;
+    int height, done_height, staged_height, forward, done_forward, staged_forward, cockpit, done_cockpit, staged_cockpit;
     long staged_hud_at; int staged_hud_set;   /* HUD split of the frame to be committed */
     int staged_proj_indexed;
     size_t staged_proj_min;
@@ -279,7 +279,7 @@ void remaster_live_commit(remaster_live *r)
         memcpy(r->done_band, r->staged_band, sizeof r->done_band);
         r->done_have_band = r->staged_have_band; r->have_done = r->done.n > 0;
         memcpy(r->done_cam, r->staged_cam, sizeof r->done_cam); r->done_have_cam = r->staged_have_cam;
-        memcpy(r->done_eye, r->staged_eye, sizeof r->done_eye); r->done_height = r->staged_height; r->done_forward = r->staged_forward;
+        memcpy(r->done_eye, r->staged_eye, sizeof r->done_eye); r->done_height = r->staged_height; r->done_forward = r->staged_forward; r->done_cockpit = r->staged_cockpit;
         r->done_complete = r->staged_complete;
         r->done_projectiles = r->staged_projectiles;
         memcpy(r->done_origin, r->staged_origin, sizeof r->origin); memcpy(r->done_window, r->staged_window, sizeof r->window);
@@ -2491,6 +2491,7 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
         if (!r->have_cam) {
             memcpy(r->cam_rec, c, sizeof c); r->have_cam = 1; r->cam_kinds = 1;
             r->forward = peek16(m, cds, 0xC0A6) == 0;
+            r->cockpit = peek16(m, cds, 0x368C) != 0 && r->forward;
             r->eye[0] = peek16(m, cds, 0xB2B4) | (uint32_t)peek16(m, cds, 0xB2B6) << 16;
             r->eye[1] = peek16(m, cds, 0xB77E) | (uint32_t)peek16(m, cds, 0xB780) << 16;
             r->height = (int16_t)peek16(m, cds, 0xB788);
@@ -2837,7 +2838,7 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
             memcpy(r->staged_band, r->band_rec, sizeof r->staged_band);
             r->staged_have_band = r->have_band; r->have_staged = r->staged.n > 0;
             memcpy(r->staged_cam, r->cam_rec, sizeof r->staged_cam); r->staged_have_cam = r->have_cam;
-            memcpy(r->staged_eye, r->eye, sizeof r->eye); r->staged_height = r->height; r->staged_forward = r->forward;
+            memcpy(r->staged_eye, r->eye, sizeof r->eye); r->staged_height = r->height; r->staged_forward = r->forward; r->staged_cockpit = r->cockpit;
             r->staged_complete = r->frame_complete;
             r->staged_projectiles = r->frame_projectiles;
             memcpy(r->staged_origin, r->origin, sizeof r->origin); memcpy(r->staged_window, r->window, sizeof r->window);
@@ -2847,7 +2848,7 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
             memcpy(r->done_band, r->band_rec, sizeof r->done_band);
             r->done_have_band = r->have_band; r->have_done = r->done.n > 0;
             memcpy(r->done_cam, r->cam_rec, sizeof r->done_cam); r->done_have_cam = r->have_cam;
-            memcpy(r->done_eye, r->eye, sizeof r->eye); r->done_height = r->height; r->done_forward = r->forward;
+            memcpy(r->done_eye, r->eye, sizeof r->eye); r->done_height = r->height; r->done_forward = r->forward; r->done_cockpit = r->cockpit;
             r->done_complete = r->frame_complete;
             r->done_projectiles = r->frame_projectiles;
             memcpy(r->done_origin, r->origin, sizeof r->origin); memcpy(r->done_window, r->window, sizeof r->window);
@@ -2982,6 +2983,7 @@ void remaster_live_overlay_line(remaster_live *r, double x0, double y0, double x
 
 size_t remaster_live_prims(const remaster_live *r) { return r->frame.n; }
 size_t remaster_live_done_prims(const remaster_live *r) { return r->have_done ? r->done.n : 0; }
+int remaster_live_cockpit_shown(const remaster_live *r) { return r && r->have_done && r->done_cockpit; }
 
 /* F117_COPY_FP (diagnostic): a fingerprint of the done frame's primitives (every field that reaches a picture, not the padding) and of its band, origin and window. */
 unsigned long long remaster_live_done_fingerprint(const remaster_live *r)
@@ -3022,7 +3024,7 @@ int remaster_live_done_clone(const remaster_live *r, remaster_frame_copy *out)
     memcpy(out->band, r->done_band, sizeof out->band); out->have_band = r->done_have_band; memcpy(out->window, r->done_window, sizeof out->window);
     out->complete = r->done_complete; out->hud_at = r->done_hud_at;
     memcpy(out->cam, r->done_cam, sizeof out->cam); out->have_cam = r->done_have_cam;
-    memcpy(out->eye, r->done_eye, sizeof out->eye); out->height = r->done_height; out->forward = r->done_forward;
+    memcpy(out->eye, r->done_eye, sizeof out->eye); out->height = r->done_height; out->forward = r->done_forward; out->cockpit = r->done_cockpit;
     out->projectiles = r->done_projectiles;
     return 1;
 }
@@ -3039,7 +3041,7 @@ int remaster_live_done_take(remaster_live *r, remaster_frame_copy *out)
     memcpy(out->band, r->done_band, sizeof out->band); out->have_band = r->done_have_band; memcpy(out->window, r->done_window, sizeof out->window);
     out->complete = r->done_complete; out->hud_at = r->done_hud_at;
     memcpy(out->cam, r->done_cam, sizeof out->cam); out->have_cam = r->done_have_cam;
-    memcpy(out->eye, r->done_eye, sizeof out->eye); out->height = r->done_height; out->forward = r->done_forward;
+    memcpy(out->eye, r->done_eye, sizeof out->eye); out->height = r->done_height; out->forward = r->done_forward; out->cockpit = r->done_cockpit;
     out->projectiles = r->done_projectiles;
     return 1;
 }
@@ -4132,6 +4134,7 @@ int remaster_live_stage2_blend(remaster_live *r, const remaster_frame_copy *a, c
     r->staged_have_band = nr->have_band;
     r->staged_have_cam = 0;
     r->staged_forward = 0;
+    r->staged_cockpit = nr->cockpit;
     r->staged_complete = nr->complete;
     r->staged_projectiles = nr->projectiles;
     memcpy(r->staged_origin, nr->origin, sizeof r->staged_origin); memcpy(r->staged_window, nr->window, sizeof r->staged_window);
