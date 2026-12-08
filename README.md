@@ -1,5 +1,29 @@
 # OpenNighthawk (F-117A Recompilation)
 
+> **About this fork (`cockpit-overlay` branch):** This fork of
+> [TideGear/OpenNighthawk](https://github.com/TideGear/OpenNighthawk) adds an
+> optional **16:9 widescreen extended cockpit overlay** while keeping `master`
+> synced with upstream.
+>
+> **What changed & how it works:**
+> - **Fixes cut-off 4:3 cockpit edges in 16:9:** In widescreen Remastered mode,
+>   the 3D world fills 16:9 while the original 4:3 cockpit stays centered.
+>   `overlay/extended_cockpit.png` fills in the left and right side panels over
+>   the widescreen edges without altering the 3D scene, HUD, or menus.
+> - **Front cockpit only:** Tracks the game's cockpit/camera flags
+>   (`DS:0x368C != 0` and `DS:0xC0A6 == 0` in `src/present/remaster_live.c`) per
+>   frame so the overlay only appears when looking forward inside the cockpit—not
+>   when looking left/right/rear, in external views, or when the cockpit is
+>   hidden.
+> - **Optional & toggleable:** Enabled by default when
+>   `overlay/extended_cockpit.png` is present. Toggle live in-game with
+>   `Ctrl+Alt+O`, via **Settings (`Ctrl+Alt+S`) → Video → Extended cockpit**,
+>   in `f117a.ini` (`cockpit-overlay = yes|no`), or on the command line
+>   (`--cockpit-overlay` / `--no-cockpit-overlay`).
+> - **Editable artwork:** `overlay/extended_cockpit.png` is a standard
+>   transparent RGBA PNG loaded from disk at runtime (and copied next to
+>   `f117a.exe` on build/setup), so anyone can edit or replace it.
+
 <a href="https://recomplauncher.com/game/opennighthawk"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 <p><img src="docs/images/ON_Title_Composite.png" alt="OpenNighthawk title screen" height="180">&nbsp;&nbsp;<img src="docs/images/ON_In-Flight.png" alt="OpenNighthawk in flight" height="180"></p>
