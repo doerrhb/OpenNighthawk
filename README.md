@@ -24,6 +24,9 @@
 >   transparent RGBA PNG loaded from disk at runtime (and copied next to
 >   `f117a.exe` on build/setup), so anyone can edit or replace it.
 
+<img width="1919" height="1079" alt="724938853-81b4e980-20dc-46c4-a071-2846b75d34b1" src="https://github.com/user-attachments/assets/f7a566fc-4c9c-41a2-a3f6-4bd574fe5a30" />
+
+
 <a href="https://recomplauncher.com/game/opennighthawk"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
 <p><img src="docs/images/ON_Title_Composite.png" alt="OpenNighthawk title screen" height="180">&nbsp;&nbsp;<img src="docs/images/ON_In-Flight.png" alt="OpenNighthawk in flight" height="180"></p>
