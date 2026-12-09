@@ -20,14 +20,19 @@ typedef struct {
 } setting_def;
 
 #define SETTINGS_MAX_FIXES 48
-#define SETTINGS_MAX_DEFS 48         /* the most settings the menu can hold: the per-setting arrays below are this long */
+#define SETTINGS_MAX_DEFS 64         /* the most settings the menu can hold: the per-setting arrays below are this long */
 
 typedef enum { SKEY_UP, SKEY_DOWN, SKEY_LEFT, SKEY_RIGHT, SKEY_ENTER, SKEY_ESC, SKEY_BACKSPACE,
     SKEY_PAGEUP, SKEY_PAGEDOWN, SKEY_HOME, SKEY_END } settings_key;
 
 #define SETTINGS_TEXTS 5             /* the folders the Folders screen edits: the game's, the MT-32 ROMs', the Mac recordings', the save folder, the screenshots folder */
 #define SETTINGS_TEXT_MAX 260
-enum { SETTINGS_MAIN, SETTINGS_AUDIO, SETTINGS_ADVANCED, SETTINGS_VIDEO };
+enum { SETTINGS_MAIN, SETTINGS_AUDIO, SETTINGS_ADVANCED, SETTINGS_VIDEO, SETTINGS_CONTROLS };
+
+/* The Controls page's press-to-bind rows (menu row NDEFS + SETTINGS_BIND_ROW + code); the host does the waiting. */
+enum { SBIND_STICK_X, SBIND_STICK_Y, SBIND_THROTTLE, SBIND_FIRE1, SBIND_FIRE2, SBIND_GEAR, SBIND_FLAPS, SBIND_BRAKES,
+    SBIND_KEY, SBIND_CLEAR, SETTINGS_BINDS };
+#define SETTINGS_BIND_ROW 16
 
 typedef struct {
     int open;
@@ -37,20 +42,16 @@ typedef struct {
     int reset_all;                 /* pending defaults reset; only persisted by Save */
     int preserve_sound;            /* remember the active explicit sound choice across restart */
     int fixes_edited;              /* a custom set was saved; runtime still needs restarting */
-    int key_picker, key_target, key_cursor, key_top, key_from, key_source_top, key_count;
-    int key_assign, remap_to;
-    struct { int physical, target; char name[32], target_name[32]; } keys[128];
     int value[SETTINGS_MAX_DEFS];               /* the choice index per setting */
     int saved[SETTINGS_MAX_DEFS];               /* what the file holds */
     char custom[SETTINGS_MAX_DEFS][64], saved_custom[SETTINGS_MAX_DEFS][64]; /* valid launch values outside the menu's presets */
     int at_open[SETTINGS_MAX_DEFS];             /* live settings as they were when the menu opened (the window's state) */
     int changed_live;              /* a live setting changed since the host last looked */
     int saved_now;                 /* the menu was closed with Save: the host writes the file */
-    int remap_from;                /* the key chosen at stage 1 (an SDL scancode, set by the host) */
-    int clear_remaps;              /* Clear key remaps was chosen: the host empties the list */
-    int padkey_stage;              /* Controller button as key was chosen: 1 waiting for a controller button, 2 for the key it acts as */
-    int padkey_button;             /* the button chosen at stage 1 (set by the host) */
-    int clear_padkeys;             /* Clear controller keys was chosen: the host empties the list */
+    int bind_target;               /* a press-to-bind row was chosen: its SBIND_ code + 1; the host waits for the control */
+    int bind_stage;                /* SBIND_KEY: 1 waiting for the control, 2 for the key it acts as */
+    int clear_joy;                 /* Clear joystick bindings was chosen: the host forgets them now and in the file */
+    char bind_text[SETTINGS_BINDS][48];   /* what each bind row holds now, as the host describes it */
     char note[64];                 /* a line the host shows under the list (the last remap made) */
     int picker;                    /* the fix picker is up (Choose fixes...) */
     int pick_cursor, pick_top, pick_count;
@@ -81,7 +82,8 @@ int settings_group(const char *key);
 int settings_menu_rows(const settings_state *s, int *rows, int capacity);
 int settings_steps_to_row(const settings_state *s, int row);
 void settings_reset_defaults(settings_state *s);
-void settings_set_binding(settings_state *s, int index, int physical, const char *name, int target, const char *target_name);
+/* The host shows what a press-to-bind row holds (SBIND_ code; "" for nothing; "(...)" for a default, drawn unhighlighted). */
+void settings_set_bind_text(settings_state *s, int code, const char *text);
 void settings_mark_folder_saved(settings_state *s, const char *key, const char *value);
 /* New pointer array, borrowed strings; free the array after use. Saved choices
  * supersede conflicting launch options while unrelated arguments survive. */

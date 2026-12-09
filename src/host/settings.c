@@ -41,6 +41,9 @@ static const char *const C_CRT_BEAM[] = { "sharp", "soft", "bloom", NULL };
 static const char *const C_CRT_MASK_TYPE[] = { "aperture", "slot", "shadow", NULL };
 static const char *const C_CRT_BRIGHT[] = { "100", "115", "130", "145", NULL };
 static const char *const C_CRT_CURVE[] = { "off", "subtle", "medium", NULL };
+static const char *const C_SUB_SIZE[] = { "auto", "normal", NULL };
+static const char *const C_SUB_POS[] = { "bottom", "top", NULL };
+static const char *const C_JOYSTICK[] = { "auto", "yes", "no", NULL };   /* SETUP's joystick question: auto is yes with a controller connected */
 
 /* The folders the Folders screen edits, typed or pasted. */
 static const struct { const char *key, *label; } TEXTS[SETTINGS_TEXTS] = {
@@ -70,6 +73,9 @@ static const setting_def DEFS[] = {
     { "crt-curve",    "CRT curvature",    C_CRT_CURVE,    0, 1 },
     { "colourblind",  "Colour-blind aid", C_COLOURBLIND,  0, 0 },
     { "subtitles",    "Radio subtitles",  C_YESNO,        0, 0 },
+    { "subtitle-size", "Subtitle size",   C_SUB_SIZE,     0, 1 },     /* auto: large when it fits, else wrapped smaller; normal: always the small size; applied at once */
+    { "subtitle-position", "Subtitle position", C_SUB_POS, 0, 1 },
+    { "screenshot-note", "Screenshot message", C_YESNO,   1, 1 },     /* the "Saved ..." note after a screenshot; on unless the file says no */
     { "sound",        "Sound driver",     C_SOUND,        0, 0 },
     { "music-source", "Music from",       C_SOURCE,       0, 0 },
     { "sound-source", "Effects from",     C_SOURCE,       0, 0 },
@@ -90,6 +96,8 @@ static const setting_def DEFS[] = {
     { "present-scale", "Picture detail",  C_PSCALE,       0, 0 },     /* fine pixels per original pixel; auto fits the display */
     { "present-line-width", "Line width",  C_WIDTH,        0, 0 },
     { "present-age",  "Picture delay",    C_AGE,          0, 0 },
+    { "joystick",     "Joystick",         C_JOYSTICK,     0, 0 },     /* the answer to SETUP's joystick question */
+    { "key-stick",    "Arrow keys fly",   C_YESNO,        1, 0 },     /* with the joystick on, the arrow keys also move the stick */
     { "pad-deadzone", "Stick dead zone %", C_DEAD,        0, 0 },
     { "pad-fire1",    "Fire 1 button",    C_BUTTON,       0, 0 },     /* the cannon (the game port's first button) */
     { "pad-fire2",    "Fire 2 button",    C_BUTTON,       1, 0 },     /* the weapon */
@@ -124,6 +132,9 @@ const char *settings_description(const char *key)
         { "crt-curve", "Adds subtle or medium CRT glass curvature and bezel edges." },
         { "colourblind", "Changes HUD colors for the selected color-vision aid. Off keeps the original colors." },
         { "subtitles", "Shows radio calls as text so they can be read as well as heard." },
+        { "subtitle-size", "Auto shows subtitles large when they fit and wraps longer ones smaller. Normal always uses the smaller size." },
+        { "subtitle-position", "Puts subtitles at the bottom or the top of the picture. Messages such as screenshot notes use the other edge." },
+        { "screenshot-note", "Shows a short message on screen when a screenshot is saved. Off keeps the picture clear." },
         { "sound", "Chooses the original DOS sound driver. Ask shows the original SETUP questions at startup." },
         { "music-source", "Default prefers your Mac recordings when available. Mac uses those recordings; DOS uses the selected DOS driver." },
         { "sound-source", "Selects the source of effects and speech. Mac recordings require your own recording folder." },
@@ -144,6 +155,8 @@ const char *settings_description(const char *key)
         { "present-scale", "Sets render resolution as a multiplier on the original 320 x 200 picture: 3 draws three pixels per original pixel on each axis (960 x 600), 9 draws 2880 x 1800. The size is shown beside the number. Auto fits the display. Higher values cost more CPU time." },
         { "present-line-width", "Changes fine-line thickness. Auto scales the width with resolution." },
         { "present-age", "Interpolate gives smooth motion with some delay. Extrapolate predicts ahead and can overshoot sudden changes." },
+        { "joystick", "Tells the game a joystick is there. Auto says yes when a controller is connected at startup." },
+        { "key-stick", "With a joystick on, the game ignores the arrow keys. Yes lets them move the stick as well." },
         { "pad-deadzone", "Ignores small stick movements near the center to prevent unwanted drift." },
         { "pad-fire1", "Chooses the controller button used for the game's first trigger, normally the cannon." },
         { "pad-fire2", "Chooses the controller button used for the game's second trigger, normally the selected weapon." },
@@ -190,9 +203,11 @@ static int fix_height(const settings_state *s, int index)
 int settings_group(const char *key)
 {
     static const char *const audio[] = { "sound", "music-source", "sound-source", "roland", "adlib-effects", "speaker", "opl", NULL };
-    static const char *const video[] = { "presentation", "scale", "fullscreen", "crt", "crt-scanlines", "crt-lines", "crt-beam", "crt-mask", "crt-mask-type", "crt-brightness", "crt-glow", "crt-curve", "colourblind", "subtitles", "no-aspect", "draw-distance", "dot-distance", "model-detail", "far-light-size", "map-marker-size", "map-marker-angle", "pick-order", "remaster-view", "cockpit-overlay", "present-scale", "present-line-width", "present-age", NULL };
+    static const char *const video[] = { "presentation", "scale", "fullscreen", "crt", "crt-scanlines", "crt-lines", "crt-beam", "crt-mask", "crt-mask-type", "crt-brightness", "crt-glow", "crt-curve", "colourblind", "subtitles", "subtitle-size", "subtitle-position", "screenshot-note", "no-aspect", "draw-distance", "dot-distance", "model-detail", "far-light-size", "map-marker-size", "map-marker-angle", "pick-order", "remaster-view", "cockpit-overlay", "present-scale", "present-line-width", "present-age", NULL };
     for (int i = 0; video[i]; ++i) if (!strcmp(key, video[i])) return SETTINGS_VIDEO;
     static const char *const advanced[] = { "timing", "ips", "sim-hz", "engine", NULL };
+    static const char *const controls[] = { "joystick", "key-stick", "pad-deadzone", "pad-fire1", "pad-fire2", "pad-invert-x", "pad-invert-y", NULL };
+    for (int i = 0; controls[i]; ++i) if (!strcmp(key, controls[i])) return SETTINGS_CONTROLS;
     for (int i = 0; audio[i]; ++i) if (!strcmp(key, audio[i])) return SETTINGS_AUDIO;
     for (int i = 0; advanced[i]; ++i) if (!strcmp(key, advanced[i])) return SETTINGS_ADVANCED;
     return SETTINGS_MAIN;
@@ -205,8 +220,10 @@ int settings_menu_rows(const settings_state *s, int *rows, int capacity)
     if (s->page == SETTINGS_MAIN) ROW(NDEFS + 14);
     for (int i = 0; i < NDEFS; ++i)
         if (settings_group(DEFS[i].key) == s->page) ROW(i);
+    if (s->page == SETTINGS_CONTROLS)
+        for (int i = 0; i < SETTINGS_BINDS; ++i) ROW(NDEFS + SETTINGS_BIND_ROW + i);
     if (s->page == SETTINGS_MAIN) {
-        ROW(NDEFS + 11); ROW(NDEFS + 10);
+        ROW(NDEFS + 15); ROW(NDEFS + 11); ROW(NDEFS + 10);
         for (int i = 0; i < 9; ++i) if (i != 2 && i != 3 && i != 7 && i != 8) ROW(NDEFS + i);   /* key and controller-button assignment live on the Keys tab */
         ROW(NDEFS + 12); ROW(NDEFS + 9);
     } else ROW(NDEFS + 13);
@@ -237,13 +254,10 @@ void settings_reset_defaults(settings_state *s)
     snprintf(s->note, sizeof s->note, "Defaults selected. Save to keep them.");
 }
 
-void settings_set_binding(settings_state *s, int index, int physical, const char *name, int target, const char *target_name)
+
+void settings_set_bind_text(settings_state *s, int code, const char *text)
 {
-    if (index < 0 || index >= 128) return;
-    s->keys[index].physical=physical; s->keys[index].target=target;
-    snprintf(s->keys[index].name,sizeof s->keys[index].name,"%s",name);
-    snprintf(s->keys[index].target_name,sizeof s->keys[index].target_name,"%s",target_name);
-    if (index >= s->key_count) s->key_count=index+1;
+    if (code >= 0 && code < SETTINGS_BINDS) snprintf(s->bind_text[code], sizeof s->bind_text[code], "%s", text ? text : "");
 }
 
 void settings_mark_folder_saved(settings_state *s,const char *key,const char *value)
@@ -269,7 +283,7 @@ char **settings_restart_args(const settings_state *s, char **original, const cha
         const char *a=original[i];
         const int arity=config_option_arity(a), available=arity==2 && i+1<count ? 2 : 1;
         int remove=!strcmp(a,"--config") || !strcmp(a,"--no-config") ||
-            !strcmp(a,"--remap") || !strcmp(a,"--pad-keys");
+            !strcmp(a,"--remap") || !strcmp(a,"--pad-keys") || !strncmp(a,"--joy-",6);
         for (int k=0;k<NDEFS;k++) if (s->reset_all || changed(s,k) ||
                                              (s->preserve_sound && k==sound)) {
             if (!strncmp(a,"--",2) && !strcmp(a+2,DEFS[k].key)) remove=1;
@@ -429,31 +443,8 @@ void settings_text_input(settings_state *s, const char *utf8)
 int settings_key_event(settings_state *s, settings_key k)
 {
     if (!s->open) return 0;
-    if (s->key_picker) {
-        const int count=s->key_count;
-        if (!count) { if(k==SKEY_ESC)s->key_picker=0; return 1; }
-        if (k==SKEY_UP) s->key_cursor=(s->key_cursor+count-1)%count;
-        else if (k==SKEY_DOWN) s->key_cursor=(s->key_cursor+1)%count;
-        else if (k==SKEY_PAGEUP) s->key_cursor=s->key_cursor<10 ? 0 : s->key_cursor-10;
-        else if (k==SKEY_PAGEDOWN) s->key_cursor=s->key_cursor+10<count ? s->key_cursor+10 : count-1;
-        else if (k==SKEY_HOME) s->key_cursor=0;
-        else if (k==SKEY_END) s->key_cursor=count-1;
-        else if (k==SKEY_ENTER) {
-            if (!s->key_target) {
-                s->key_from=s->key_cursor; s->key_source_top=s->key_top; s->key_target=1;
-                for(int i=0;i<count;i++) if(s->keys[i].physical==s->keys[s->key_from].target)s->key_cursor=i;
-            } else {
-                s->remap_from=s->keys[s->key_from].physical; s->remap_to=s->keys[s->key_cursor].physical; s->key_assign=1;
-                s->key_target=0; s->key_cursor=s->key_from; s->key_top=s->key_source_top;
-            }
-        } else if(k==SKEY_BACKSPACE && !s->key_target) {
-            s->remap_from=s->remap_to=s->keys[s->key_cursor].physical; s->key_assign=1;
-        } else if(k==SKEY_ESC) {
-            if(s->key_target) {s->key_target=0;s->key_cursor=s->key_from;s->key_top=s->key_source_top;}
-            else s->key_picker=0;
-        }
-        if(s->key_cursor<s->key_top)s->key_top=s->key_cursor;
-        if(s->key_cursor>=s->key_top+10)s->key_top=s->key_cursor-9;
+    if (s->bind_target) {                          /* waiting for a control (the host takes it); Esc cancels */
+        if (k == SKEY_ESC) { s->bind_target = 0; s->bind_stage = 0; s->note[0] = 0; }
         return 1;
     }
     if (s->text_picker) {                          /* the Folders screen has the keys */
@@ -524,23 +515,20 @@ int settings_key_event(settings_state *s, settings_key k)
         } else if (s->cursor == NDEFS + 1) {       /* Watch last flight: edits are dropped, as at Close */
             revert(s);
             s->watch_now = 1;
-        } else if (s->cursor == NDEFS + 2) {       /* Remap a key: the host takes the next two key presses */
-            s->key_picker = 1; s->key_target = s->key_cursor = s->key_top = 0;
-        } else if (s->cursor == NDEFS + 3) {       /* Clear key remaps: the host empties the list at once */
-            s->clear_remaps = 1;
         } else if (s->cursor == NDEFS + 4) {       /* Choose fixes: the picker, if the host listed the fixes */
             if (s->pick_count) { s->picker = 1; s->pick_cursor = 0; s->pick_top = 0; s->picks_changed = 0; }
         } else if (s->cursor == NDEFS + 5) {       /* Watch a flight: the list of recordings, if there are any */
             if (s->flight_count) { s->flight_picker = 1; s->pick_cursor = 0; s->pick_top = 0; }
         } else if (s->cursor == NDEFS + 6) {       /* Folders: the typed entries */
             s->text_picker = 1; s->text_edit = -1; s->pick_cursor = 0;
-        } else if (s->cursor == NDEFS + 7) {       /* Controller button as key: the host takes a button, then a key */
-            s->padkey_stage = 1;
-        } else if (s->cursor == NDEFS + 8) {       /* Clear controller keys: the host empties the list at once */
-            s->clear_padkeys = 1;
-        } else if (s->cursor == NDEFS + 10 || s->cursor == NDEFS + 11 || s->cursor == NDEFS + 14) {
+        } else if (s->cursor >= NDEFS + SETTINGS_BIND_ROW && s->cursor < NDEFS + SETTINGS_BIND_ROW + SETTINGS_BINDS) {
+            const int code = s->cursor - NDEFS - SETTINGS_BIND_ROW;   /* press-to-bind: the host waits for the control */
+            if (code == SBIND_CLEAR) s->clear_joy = 1;
+            else { s->bind_target = code + 1; s->bind_stage = 1; s->note[0] = 0; }
+        } else if (s->cursor == NDEFS + 10 || s->cursor == NDEFS + 11 || s->cursor == NDEFS + 14 || s->cursor == NDEFS + 15) {
             s->parent_cursor = s->cursor; s->parent_top = s->top;
-            s->page = s->cursor == NDEFS + 10 ? SETTINGS_ADVANCED : s->cursor == NDEFS + 11 ? SETTINGS_AUDIO : SETTINGS_VIDEO;
+            s->page = s->cursor == NDEFS + 10 ? SETTINGS_ADVANCED : s->cursor == NDEFS + 11 ? SETTINGS_AUDIO :
+                      s->cursor == NDEFS + 15 ? SETTINGS_CONTROLS : SETTINGS_VIDEO;
             settings_menu_rows(s, rows, 48); s->cursor = rows[0]; s->top = 0;
             return 1;
         } else if (s->cursor == NDEFS + 12) settings_reset_defaults(s);
@@ -571,7 +559,8 @@ char *settings_apply(const settings_state *s, const char *ini_text)
     if (!text) return NULL;
     memcpy(text, ini_text ? ini_text : "", strlen(ini_text ? ini_text : "") + 1);
     if (s->reset_all) {
-        const char *keys[] = { "fix", "remap", "pad-keys", NULL };
+        const char *keys[] = { "fix", "remap", "pad-keys", "joy-stick-x", "joy-stick-y", "joy-throttle", "joy-fire1", "joy-fire2",
+                               "joy-keys", "joy-switches", NULL };
         for (int i = 0; keys[i]; ++i) {
             char *next = config_set(text, keys[i], NULL);
             free(text); if (!next) return NULL; text = next;
@@ -628,21 +617,39 @@ static const char *action_help(int action)
     static const char *const help[] = {
         "Writes your selected settings. A restart is offered when needed; fullscreen changes immediately.",
         "Restarts into the newest recorded flight using a private copy of its starting saves.",
-        "Lists keyboard bindings. Choose a physical key to change what it sends to the game.",
-        "Restores every keyboard key to its original binding.",
+        "",                                        /* rows 2 and 3 (Remap a key, Clear key remaps) are gone: the Keys tab remaps */
+        "",
         "Shows the switchable game repairs. Read each description before choosing a custom set.",
         "Lists recorded flights so you can choose one to watch from its start.",
         "Sets the locations of your original game files, MT-32 ROMs and Macintosh recordings.",
-        "Choose a controller button, then the keyboard key that button should press in the game.",
-        "Removes controller-button keyboard assignments. The normal fire-button settings are kept.",
+        "",                                        /* rows 7 and 8 (controller buttons as keys) are gone: the Controls page binds them */
+        "",
         "Closes the menu and discards pending option changes.",
         "CPU timing and simulation controls. Changes here can affect game behavior and compatibility.",
         "Groups the DOS driver, music and effects sources, Roland output and sound emulation options.",
         "Restores defaults and key mappings; Sound becomes Ask. Game and sound folders stay. Save applies; Close cancels.",
         "Returns to the main settings list, keeping your pending selections.",
         "Presentation, draw distance, picture detail and display options.",
+        "Joysticks, throttles, pedals and gamepads: the stick, fire buttons, throttle lever and switches.",
+        "Move the stick to the right. Any axis of any connected device can be the stick's left and right.",
+        "Pull the stick back toward you. Any axis of any connected device can be the stick's forward and back.",
+        "Push the throttle lever forward from idle. The game's throttle keys then follow the lever.",
+        "Press the button that fires the cannon (the game's first fire button).",
+        "Press the button that fires the selected weapon (the game's second fire button).",
+        "Flip a switch or hold a button: on means gear down. The gear key is pressed until the game agrees.",
+        "Flip a switch or hold a button: on means flaps out. The flaps key is pressed until the game agrees.",
+        "Press a toe brake, a switch or a button: held means brakes on, released means off.",
+        "Press any button, hat or axis, then the keyboard key it should act as in the game.",
+        "Forgets every joystick binding above. Gamepad settings and controller keys are kept.",
     };
     return action >= 0 && action < (int)(sizeof help / sizeof help[0]) ? help[action] : "";
+}
+
+static const char *bind_label(int code)
+{
+    static const char *const label[SETTINGS_BINDS] = { "Stick left/right", "Stick fwd/back", "Throttle lever", "Fire 1 (cannon)",
+        "Fire 2 (weapon)", "Gear switch", "Flaps switch", "Brakes / toe brake", "Control as a key...", "Clear joystick bindings" };
+    return code >= 0 && code < SETTINGS_BINDS ? label[code] : "";
 }
 
 static int s_auto_scale;     /* what Picture detail "auto" resolves to on this display, for the menu's label (0: unknown) */
@@ -659,24 +666,6 @@ void settings_render(const settings_state *s, uint32_t *px, int w, int h)
             const int edge = x < x0 + 2 || x >= x0 + pw - 2 || y < y0 + 2 || y >= y0 + ph - 2;
             px[(size_t)y * (size_t)w + (size_t)x] = edge ? 0xFFA0A0A0u : 0xFF101820u;
         }
-    if (s->key_picker) {
-        put_text(px,w,h,x0+16,y0+10,s->key_target ? "CHOOSE OUTPUT KEY" : "KEY BINDINGS",0xFFFFFFFFu);
-        for(int i=s->key_top;i<s->key_count && i<s->key_top+10;i++) {
-            const int y=y0+34+(i-s->key_top)*20;
-            const uint32_t selected=i==s->key_cursor ? 0xFFFFE060u : 0xFFD0D0D0u;
-            if(i==s->key_cursor)put_text(px,w,h,x0+12,y,">",selected);
-            put_text(px,w,h,x0+30,y,s->keys[i].name,selected);
-            if(!s->key_target)put_text(px,w,h,x0+218,y,s->keys[i].target_name,
-                s->keys[i].physical!=s->keys[i].target ? 0xFF60B0FFu : selected);
-        }
-        char help[160];
-        if(s->key_target)snprintf(help,sizeof help,"Choose what %s sends to the game. Enter assigns; Escape cancels.",s->keys[s->key_from].name);
-        else snprintf(help,sizeof help,"Physical keys on the left, game keys on the right. Blue means changed from default. Host shortcuts use physical keys.");
-        put_wrapped(px,w,h,x0+16,y0+ph-86,help,46,3,0xFFB0B0B0u);
-        put_text(px,w,h,x0+16,y0+ph-38,s->key_target ? "Enter: assign   Esc: cancel" : "Enter: change  Backspace: default  Esc: back",0xFF909090u);
-        put_text(px,w,h,x0+16,y0+ph-22,"PgUp/PgDn: page   Home/End: first/last",0xFF909090u);
-        return;
-    }
     if (s->text_picker) {                          /* the Folders screen */
         put_text(px, w, h, x0 + 16, y0 + 10, "FOLDERS", 0xFFFFFFFFu);
         for (int i = 0; i < SETTINGS_TEXTS; i++) {
@@ -725,7 +714,7 @@ void settings_render(const settings_state *s, uint32_t *px, int w, int h)
         put_text(px, w, h, x0 + 16, y0 + ph - 22, "Enter: toggle   Esc: back (restart needed)", 0xFF909090u);
         return;
     }
-    put_text(px, w, h, x0 + 16, y0 + 10, s->page == SETTINGS_VIDEO ? "VIDEO SETTINGS" : s->page == SETTINGS_AUDIO ? "AUDIO SETTINGS" : s->page == SETTINGS_ADVANCED ? "ADVANCED SETTINGS" : "SETTINGS", 0xFFFFFFFFu);
+    put_text(px, w, h, x0 + 16, y0 + 10, s->page == SETTINGS_VIDEO ? "VIDEO SETTINGS" : s->page == SETTINGS_AUDIO ? "AUDIO SETTINGS" : s->page == SETTINGS_ADVANCED ? "ADVANCED SETTINGS" : s->page == SETTINGS_CONTROLS ? "CONTROLS" : "SETTINGS", 0xFFFFFFFFu);
     for (int row = s->top; row < s->top + shown && row < total; row++) {
         const int i = rows[row];
         const int y = y0 + 34 + (row - s->top) * 20, on = i == s->cursor;
@@ -745,17 +734,30 @@ void settings_render(const settings_state *s, uint32_t *px, int w, int h)
             put_text(px, w, h, x0 + 30, y, DEFS[i].label, color);
             put_text(px, w, h, x0 + 200, y, v, s->custom[i][0] || s->value[i] != DEFS[i].def ? 0xFF60B0FFu : color);
             if (!DEFS[i].live && changed(s,i)) put_text(px, w, h, x0 + 370, y, "*", 0xFF60E060u);
-        } else put_text(px, w, h, x0 + 30, y, i == NDEFS ? "Save" : i == NDEFS + 1 ? "Watch last flight" : i == NDEFS + 2 ? "Remap a key..." :
-                  i == NDEFS + 3 ? "Clear key remaps" : i == NDEFS + 4 ? "Choose fixes..." : i == NDEFS + 5 ? "Watch a flight..." : i == NDEFS + 6 ? "Folders..." : i == NDEFS + 7 ? "Controller button as key..." :
-                  i == NDEFS + 8 ? "Clear controller keys" : i == NDEFS + 10 ? "Advanced settings..." : i == NDEFS + 11 ? "Audio settings..." :
-                  i == NDEFS + 14 ? "Video settings..." : i == NDEFS + 12 ? "Reset all settings to default" : i == NDEFS + 13 ? "Back" : "Close without saving", color);
+        } else put_text(px, w, h, x0 + 30, y, i == NDEFS ? "Save" : i == NDEFS + 1 ? "Watch last flight" :
+                  i == NDEFS + 4 ? "Choose fixes..." : i == NDEFS + 5 ? "Watch a flight..." : i == NDEFS + 6 ? "Folders..." : i == NDEFS + 10 ? "Advanced settings..." : i == NDEFS + 11 ? "Audio settings..." :
+                  i == NDEFS + 14 ? "Video settings..." : i == NDEFS + 15 ? "Controls..." : i == NDEFS + 12 ? "Reset all settings to default" : i == NDEFS + 13 ? "Back" :
+                  i >= NDEFS + SETTINGS_BIND_ROW && i < NDEFS + SETTINGS_BIND_ROW + SETTINGS_BINDS ? bind_label(i - NDEFS - SETTINGS_BIND_ROW) : "Close without saving", color);
+        if (i >= NDEFS + SETTINGS_BIND_ROW && i < NDEFS + SETTINGS_BIND_ROW + SETTINGS_BINDS - 1) {
+            const char *t = s->bind_text[i - NDEFS - SETTINGS_BIND_ROW];
+            char v[24];
+            snprintf(v, sizeof v, "%s", t[0] ? t : "-");
+            if (strlen(t) > 21) memcpy(v + 18, "...", 4);
+            put_text(px, w, h, x0 + 200, y, v, t[0] && t[0] != '(' ? 0xFF60B0FFu : color);   /* blue: bound; a bracketed text is the default */
+        }
     }
     if (s->top > 0) put_text(px, w, h, x0 + pw - 40, y0 + 10, "^", 0xFF909090u);
     if (s->top + shown < total) put_text(px, w, h, x0 + pw - 24, y0 + 10, "v", 0xFF909090u);
     put_wrapped(px, w, h, x0 + 16, y0 + ph - 86, s->cursor < NDEFS ? settings_description(DEFS[s->cursor].key) : action_help(s->cursor - NDEFS), 46, 3, 0xFFB0B0B0u);
     const int fy = y0 + ph - 38;
-    if (s->padkey_stage) {
-        put_text(px, w, h, x0 + 16, fy, s->padkey_stage == 1 ? "Press the controller button (Esc: cancel)" : "Press the key it should act as", 0xFFFFE060u);
+    if (s->bind_target) {
+        static const char *const ask[SETTINGS_BINDS] = { "Move the stick right", "Pull the stick back", "Push the throttle forward",
+            "Press the cannon button", "Press the weapon button", "Flip the gear switch", "Flip the flaps switch",
+            "Press the brake", "Press a button, hat or axis", "" };
+        char line[64];
+        if (s->bind_target - 1 == SBIND_KEY && s->bind_stage == 2) snprintf(line, sizeof line, "Press the key it should act as");
+        else snprintf(line, sizeof line, "%s (Esc: cancel)", ask[(s->bind_target - 1) % SETTINGS_BINDS]);
+        put_text(px, w, h, x0 + 16, fy, line, 0xFFFFE060u);
         put_text(px, w, h, x0 + 16, fy + 16, s->note, 0xFF909090u);
         return;
     }

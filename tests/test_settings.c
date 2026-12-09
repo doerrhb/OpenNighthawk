@@ -55,6 +55,20 @@ int main(void)
         CHECK(!strcmp(settings_value(&s, find("crt-brightness")), "130"));
         CHECK(!strcmp(settings_value(&s, find("crt-curve")), "subtle"));
     }
+    /* subtitle look and the screenshot message are live Video rows: defaults auto / bottom / yes, and the file's values are read */
+    {
+        const setting_def *defs = settings_defs(NULL);
+        const char *const keys[] = { "subtitle-size", "subtitle-position", "screenshot-note" };
+        for (unsigned k = 0; k < 3; ++k) { const int idx = find(keys[k]); CHECK(idx >= 0 && defs[idx].live && settings_group(keys[k]) == SETTINGS_VIDEO); }
+        settings_load(&s, "");
+        CHECK(!strcmp(settings_value(&s, find("subtitle-size")), "auto"));
+        CHECK(!strcmp(settings_value(&s, find("subtitle-position")), "bottom"));
+        CHECK(!strcmp(settings_value(&s, find("screenshot-note")), "yes"));
+        settings_load(&s, "subtitle-size = normal\nsubtitle-position = top\nscreenshot-note = no\n");
+        CHECK(!strcmp(settings_value(&s, find("subtitle-size")), "normal"));
+        CHECK(!strcmp(settings_value(&s, find("subtitle-position")), "top"));
+        CHECK(!strcmp(settings_value(&s, find("screenshot-note")), "no"));
+    }
     /* the picture detail and the machine clock are rows too, with the game's own defaults when the file leaves them out */
     {
         const int ps = find("present-scale"), ips = find("ips");
@@ -108,6 +122,42 @@ int main(void)
         int rows[48];
         const int listed = settings_menu_rows(&s, rows, 48);
         for (int k = 0; k < listed; k++) CHECK(rows[k] != n + 2 && rows[k] != n + 3 && rows[k] != n + 7 && rows[k] != n + 8);
+    }
+    /* the Controls page: the joystick settings and the press-to-bind rows, which the host serves */
+    {
+        const int back_cursor = s.cursor, back_top = s.top;
+        CHECK(settings_group("joystick") == SETTINGS_CONTROLS && settings_group("key-stick") == SETTINGS_CONTROLS &&
+              settings_group("pad-fire1") == SETTINGS_CONTROLS && settings_group("fixes") == SETTINGS_MAIN);
+        const int steps = settings_steps_to_row(&s, n + 15);
+        CHECK(steps > 0);
+        for (int k = 0; k < steps; k++) settings_key_event(&s, SKEY_DOWN);
+        CHECK(s.cursor == n + 15);
+        settings_key_event(&s, SKEY_ENTER);
+        CHECK(s.page == SETTINGS_CONTROLS);
+        int rows[48];
+        const int listed = settings_menu_rows(&s, rows, 48);
+        int binds = 0, joystick_row = -1;
+        for (int k = 0; k < listed; k++) {
+            if (rows[k] >= n + SETTINGS_BIND_ROW && rows[k] < n + SETTINGS_BIND_ROW + SETTINGS_BINDS) binds++;
+            if (rows[k] == find("joystick")) joystick_row = rows[k];
+        }
+        CHECK(binds == SETTINGS_BINDS && joystick_row >= 0 && rows[listed - 1] == n + 13);
+        CHECK(!strcmp(settings_value(&s, joystick_row), "auto"));
+        s.cursor = n + SETTINGS_BIND_ROW + SBIND_THROTTLE;
+        settings_key_event(&s, SKEY_ENTER);
+        CHECK(s.bind_target == SBIND_THROTTLE + 1 && s.bind_stage == 1);
+        CHECK(settings_key_event(&s, SKEY_DOWN) && s.cursor == n + SETTINGS_BIND_ROW + SBIND_THROTTLE);   /* keys wait */
+        settings_key_event(&s, SKEY_ESC);
+        CHECK(!s.bind_target && s.open && s.page == SETTINGS_CONTROLS);                                   /* Esc cancels only the wait */
+        s.cursor = n + SETTINGS_BIND_ROW + SBIND_CLEAR;
+        settings_key_event(&s, SKEY_ENTER);
+        CHECK(s.clear_joy && !s.bind_target);
+        s.clear_joy = 0;
+        settings_set_bind_text(&s, SBIND_GEAR, "Throttle button 3");
+        CHECK(!strcmp(s.bind_text[SBIND_GEAR], "Throttle button 3"));
+        settings_key_event(&s, SKEY_ESC);
+        CHECK(s.page == SETTINGS_MAIN && s.cursor == n + 15);
+        s.cursor = back_cursor; s.top = back_top;
     }
     /* the fix picker: the host lists the fixes, Enter opens it, Enter switches one, Esc comes back with the change noted */
     s.cursor = n + 4;
@@ -387,12 +437,6 @@ int main(void)
         for(int i=1;next[i];i++)CHECK(strcmp(next[i],"--fix") && strcmp(next[i],"--fixes"));free(next);
         settings_set_fix(&s,0,"QUIZ","Optional quiz",1);s.pick_default[0]=0;
         settings_reset_defaults(&s);CHECK(!s.pick_on[0]);
-        settings_set_binding(&s,0,4,"A",4,"A");settings_set_binding(&s,1,41,"Escape",41,"Escape");
-        s.key_picker=1;s.key_cursor=0;s.key_target=0;
-        settings_key_event(&s,SKEY_ENTER);settings_key_event(&s,SKEY_END);settings_key_event(&s,SKEY_ENTER);
-        CHECK(s.key_assign && s.remap_from==4 && s.remap_to==41 && !s.key_target);
-        s.key_assign=0;settings_key_event(&s,SKEY_BACKSPACE);CHECK(s.key_assign && s.remap_from==s.remap_to);
-        settings_key_event(&s,SKEY_ESC);CHECK(!s.key_picker && s.open);
     }
     puts("settings menu passes");
     return 0;

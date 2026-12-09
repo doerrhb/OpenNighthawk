@@ -12,6 +12,7 @@
 #include "square_pen.h"
 #include <SDL3/SDL.h>
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,7 +45,7 @@ typedef struct { ctri *t; size_t n, cap; } clist;
 
 typedef struct { void *p; size_t n, cap; } vec;     /* a growing array of bytes */
 #define HW_CHUNKS 8
-typedef struct { vec poly, line, info, point, seg; int fail; uint32_t from, to, line_from, line_to; } hw_chunk;   /* one slice of the records' vertices, built on a setup thread (hw_begin) */
+typedef struct { vec poly, line, info, point, seg; int fail, pt_x0, pt_y0, pt_x1, pt_y1, has_pt; uint32_t from, to, line_from, line_to; } hw_chunk;   /* one slice of the records' vertices, built on a setup thread (hw_begin) */
 
 /* The CPU setup's lists and arrays for one picture: the classified triangles, the per-chunk lists they are merged from, the decal face list and the words packed for the upload. */
 typedef struct {
@@ -67,8 +68,6 @@ typedef struct {
     gbuf colour, index_, invz, owner, strokez, outpix;
     SDL_GPUTransferBuffer *up, *down;
     Uint32 up_cap, down_cap;
-    SDL_GPUTransferBuffer *upb;             /* the band triangles' own upload, for F117_GPU_BANDS_FIRST (the bands pass is submitted before the rest of the setup is done) */
-    Uint32 upb_cap;
     double setup_ms, gpu_ms, copy_ms, wait_ms;
     SDL_GPUFence *lazy_fence;               /* F117_GPU_LAZY_FENCE: the last compose on this set was submitted and not waited for; waited for before the set is used again */
 #ifdef F117_GPU_TIMESTAMPS
@@ -76,7 +75,7 @@ typedef struct {
     FILE *profile_log;
     int profile_pending, profile_failed;   /* 1 recording, 2 submitted and ready to read after its fence */
 #endif
-    int begun, hw_used, hw_exported;        /* gpu_compose_begin has run and gpu_compose_finish has not; HW path state */
+    int begun, hw_used, hw_resolved, hw_exported; /* gpu_compose_begin has run and gpu_compose_finish has not; HW path state */
     gpu_compose_in params;                  /* the begun frame's replace parameters (the pointers in it are not kept) */
     Uint32 pbytes, game_bytes;
     size_t npix_game;
@@ -88,7 +87,7 @@ typedef struct {
     Uint32 up2_cap;
     Uint64 t_begin;
     struct {                                /* the hardware-rasterised path's (F117_HW_RASTER) per-set resources */
-        SDL_GPUTexture *pt[4], *tout, *tpal, *dpt, *edge[2], *surf; int w, h;
+        SDL_GPUTexture *pt[4], *tout, *tpal, *dpt, *edge[2], *surf; int w, h, edge_dirty;
         SDL_GPUBuffer *vb; Uint32 vcap;
         SDL_GPUTransferBuffer *up; Uint32 upcap;
         vec v, seg;
@@ -108,6 +107,7 @@ struct gpu_compose {
     int tgt_w, tgt_h;
     SDL_GPUTransferBuffer *tgt_down;
     SDL_GPUFence *warmup_fence;
+    int warmup_done;
     gset set[GSETS];
     Uint32 pix_cap;
     int said;
@@ -131,8 +131,7 @@ static void profile_init(gpu_compose *g)
     const char *path = getenv("F117_GPU_TIMESTAMP_LOG");
     if (!path || !*path) return;
     if (strcmp(SDL_GetGPUDeviceDriver(g->dev), "direct3d12") ||
-        getenv("F117_GPU_PASS_TIMES") || getenv("F117_GPU_PRESENT_SPLIT") ||
-        getenv("F117_GPU_PRESENT_TWICE")) {
+        getenv("F117_GPU_PASS_TIMES") || getenv("F117_GPU_PRESENT_SPLIT")) {
         fprintf(stderr, "[gpu-timestamp] unsupported backend or split-pass diagnostic\n");
         return;
     }
@@ -334,7 +333,6 @@ void gpu_compose_destroy(gpu_compose *g)
             if (q->up) SDL_ReleaseGPUTransferBuffer(g->dev, q->up);
             if (q->down) SDL_ReleaseGPUTransferBuffer(g->dev, q->down);
             if (q->up2) SDL_ReleaseGPUTransferBuffer(g->dev, q->up2);
-            if (q->upb) SDL_ReleaseGPUTransferBuffer(g->dev, q->upb);
             for (int k = 0; k < 4; k++) if (q->hw.pt[k]) SDL_ReleaseGPUTexture(g->dev, q->hw.pt[k]);
             if (q->hw.tout) SDL_ReleaseGPUTexture(g->dev, q->hw.tout);
             if (q->hw.tpal) SDL_ReleaseGPUTexture(g->dev, q->hw.tpal);
@@ -460,7 +458,7 @@ static unsigned long long g_cyc[6], g_cnt[6];
 #define CADD(a, i, v) do { if (g_cyc_on) (a)[i] += (v); } while (0)
 #endif
 /* read once per picture in gpu_compose_begin (the classify loop can run on several threads) */
-static int g_q_check, g_plane_full, g_plane_check;
+static int g_q_check, g_plane_check;
 /* The plane setup as it was before ex_llround and ex_pow2 (llround and ldexp), for F117_BIN_CHECK=1 to compare the depth-only setup with. */
 static void planes_ref(ex_planes *p, const ex_tri *t, const double v[EX_PLANES][3])
 {
@@ -544,10 +542,9 @@ static int c_add(clist *l, uint32_t w7, uint32_t paint_index, uint32_t paint_own
     if (t->area != 0) {
         ex_tri et; memcpy(et.q, t->q, sizeof et.q); et.area = t->area;
         const double pv[EX_PLANES][3] = { { a.iz, b.iz, c.iz }, { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
-        const int plane_full = g_plane_full;     /* F117_PLANE_FULL=1: the full four-plane setup (the reference; for paired A/B timing) */
         ex_planes pl;
         const unsigned long long cq = CYC();
-        if (plane_full) ex_planes_make(&pl, &et, pv); else ex_plane0_make(&pl, &et, a.iz, b.iz, c.iz);
+        ex_plane0_make(&pl, &et, a.iz, b.iz, c.iz);
         CADD(g_cyc, 3, CYC() - cq); CADD(g_cnt, 3, 1);
         if (g_plane_check) {      /* the full setup must give the same plane 0, origin and zero colour planes */
             ex_planes full; planes_ref(&full, &et, pv);
@@ -578,7 +575,7 @@ static int clip_near(const remaster_v3 *in, int n, double near_z, dv3 *out)
 
 /* Read once per picture in gpu_compose_begin, not once per record: an uncached getenv scans the whole environment block (about 1.6 microseconds a record at 36,000 to 70,000
  * records a picture was 59 of the 63 ms of CPU setup on the owner's late flight, 10 November 2026). */
-static int g_smooth_sea = 1, g_square_pen = 1;
+static int g_square_pen = 1;
 
 static int add_polygon(clist *l, const gpu_trace_rec *r, int w, int h)
 {
@@ -594,7 +591,7 @@ static int add_polygon(clist *l, const gpu_trace_rec *r, int w, int h)
         s[i].iz = (r->inv_depth_scale > 0.0 ? r->inv_depth_scale : 1.0) / c[i].z;
     }
     uint32_t kind = r->kind == REMASTER_T_LOGIC ? (uint32_t)r->op + 1u : 0u;
-    if (kind == 2 && r->value == 0x80 && g_smooth_sea) kind = 6;
+    if (kind == 2 && r->value == 0x80) kind = 6;
     const uint32_t cv = r->kind == REMASTER_T_LOGIC ? r->value : r->color;
     for (int i = 1; i + 1 < m; i++) if (!c_add(l, cv, r->paint_index, r->paint_owner, kind, s[0], s[i], s[i + 1], w, h)) return 0;
     return 1;
@@ -894,7 +891,7 @@ static void pass_split(gpu_compose *g, SDL_GPUCommandBuffer **cb, int idx, Uint6
 /* ---- The CPU setup on several threads (10 November 2026) -------------------------------------------------------------------------------------------------
  * The classify loop turns each polygon and line record into triangles independently; only their order matters. The records are split into SETUP_CHUNKS
  * contiguous ranges, each range builds its own lists, and the lists are merged in range order (a stroke's id, which the shader indexes by, is the number of
- * strokes drawn before it, so each range's ids are shifted by the strokes of the earlier ranges), which is exactly the serial order. F117_SETUP_THREADS=1 runs
+ * strokes drawn before it, so each range's ids are shifted by the strokes of the earlier ranges), which is exactly the serial order. One thread runs
  * the serial loop (the reference); F117_SETUP_CHECK=1 runs both every picture and compares the lists and the stroke words byte for byte. */
 typedef void (*pool_fn)(void *arg, int idx);
 typedef struct {
@@ -909,7 +906,6 @@ static int g_setup_threads = -1;
 static int pool_worker(void *u)
 {
     setup_pool *p = (setup_pool *)u;
-    { static int on = -1; if (on < 0) on = getenv("F117_THREAD_PRIO") != NULL && atoi(getenv("F117_THREAD_PRIO")) != 0; if (on) SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH); }   /* F117_THREAD_PRIO, as in main.c */
     for (;;) {
         SDL_WaitSemaphore(p->go);
         if (SDL_GetAtomicInt(&p->quit)) break;
@@ -934,15 +930,12 @@ static void setup_pool_shutdown(void)
     }
 }
 
-/* How many threads the setup uses (including the caller): F117_SETUP_THREADS, default 8 (at most half the logical cores), 1 = serial. */
+/* How many threads the setup uses (including the caller): half the logical cores, 1 to 8; 1 (serial) under F117_BIN_CHECK. */
 static int setup_threads(void)
 {
     if (g_setup_threads >= 0) return g_setup_threads;
     int n = SDL_GetNumLogicalCPUCores() / 2; if (n > 8) n = 8; if (n < 1) n = 1;
-    const char *e = getenv("F117_SETUP_THREADS");
-    if (e && *e) n = atoi(e);
-    if (n > 32) n = 32;
-    if (n < 1 || getenv("F117_BIN_CHECK")) n = 1;      /* the check modes keep static counters */
+    if (getenv("F117_BIN_CHECK")) n = 1;      /* the check modes keep static counters */
     g_setup_threads = n;
     return n;
 }
@@ -977,7 +970,7 @@ static void pool_run(pool_fn fn, void *arg, int njobs)
 /* ---- The binning on several threads (14 November 2026) ---------------------------------------------------------------------------------------------------
  * bin_tiles_fast is a two-pass counting sort in triangle order. Here the triangles are split into BIN_CHUNKS contiguous ranges: each range counts its own tiles
  * (pass 0), the counts of the ranges are turned into each range's start inside every tile (the ranges in order, so a tile's entries stay in triangle order: the
- * serial order exactly), and each range then writes its entries (pass 1). F117_SETUP_THREADS=1 and short lists run bin_tiles_fast; F117_SETUP_CHECK=1 compares
+ * serial order exactly), and each range then writes its entries (pass 1). One thread and short lists run bin_tiles_fast; F117_SETUP_CHECK=1 compares
  * the offsets and the entries of both byte for byte on every call. */
 #define BIN_CHUNKS 16
 typedef struct {
@@ -1396,13 +1389,8 @@ static int hw_poly_tie(void)
     return on;
 }
 
-/* F117_HW_POLY_TIE_RUNS=0: one 1 / 0.9999 for every face after the first of a run (the old way, R49's shimmer) */
-static int hw_poly_tie_runs(void)
-{
-    static int on = -1;
-    if (on < 0) { const char *value = getenv("F117_HW_POLY_TIE_RUNS"); on = !(value && atoi(value) == 0); }
-    return on;
-}
+static int hw_fuse_resolve(void) { static int on = -1; if (on < 0) { const char *e = getenv("F117_FUSE_HW_RESOLVE"); on = !(e && atoi(e) == 0); } return on; }
+static int hw_edge_scissor(void) { static int on = -1; if (on < 0) { const char *e = getenv("F117_HW_EDGE_SCISSOR"); on = !(e && atoi(e) == 0); } return on; }
 
 /* Lights against lines, as the exact compositor sorts them (strokes_x.hlsl, "stroke competition"): the nearer one shows, not the later one, or a dark ground line
  * drawn later covers the lights in front of it. The lines are drawn first; the depth, slope and object of the last and of the nearest line at each pixel go into two textures (HK_EDGE_LAST, HK_EDGE_NEAR), the
@@ -1482,7 +1470,7 @@ static int hw_init(gpu_compose *g)
     if (code) {
         SDL_GPUComputePipelineCreateInfo ci; memset(&ci, 0, sizeof ci);
         ci.code = (const Uint8 *)code; ci.code_size = sz; ci.entrypoint = "main"; ci.format = SDL_GPU_SHADERFORMAT_DXIL;
-        ci.num_readonly_storage_textures = 2; ci.num_readonly_storage_buffers = 4; ci.num_readwrite_storage_textures = 1; ci.num_uniform_buffers = 1;
+        ci.num_readonly_storage_textures = 5; ci.num_readonly_storage_buffers = 4; ci.num_readwrite_storage_textures = 1; ci.num_uniform_buffers = 1;
         ci.threadcount_x = 16; ci.threadcount_y = 16; ci.threadcount_z = 1;
         g->hw.preplace_tex = SDL_CreateGPUComputePipeline(d, &ci);
         SDL_free(code);
@@ -1652,15 +1640,16 @@ static int hw_ensure_tex(gpu_compose *g, gset *s, int w, int h)
     ti.format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT; ti.usage = SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET;
     if (!(s->hw.dpt = SDL_CreateGPUTexture(g->dev, &ti))) return 0;
     if (!s->hw.tpal) {
-        SDL_GPUTextureCreateInfo pi = ti; pi.width = 256; pi.height = 1; pi.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM; pi.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        SDL_GPUTextureCreateInfo pi = ti; pi.width = 256; pi.height = 1; pi.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM; pi.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | SDL_GPU_TEXTUREUSAGE_COMPUTE_STORAGE_READ;
         if (!(s->hw.tpal = SDL_CreateGPUTexture(g->dev, &pi))) return 0;
     }
-    s->hw.w = w; s->hw.h = h;
+    s->hw.w = w; s->hw.h = h; s->hw.edge_dirty = 1;
+    g->warmup_done = 0;
     return 1;
 }
 
 /* the same job as gpu_compose_begin's compute path, for F117_HW_RASTER; 1 on success, 0 when the compute path has to be used */
-typedef struct { const gpu_compose_in *in; hw_chunk *ch; double fw, fh; float DS; int clip_bands, ground_ties, poly_tie, square_lines, poly_tie_runs, stroke_depth, point_instances; } hw_build_ctx;
+typedef struct { const gpu_compose_in *in; hw_chunk *ch; double fw, fh; float DS; int clip_bands, ground_ties, poly_tie, square_lines, stroke_depth, point_instances; } hw_build_ctx;
 /* a polygon that takes part in the same-object tie: a flat polygon, not a far dot, not ground (with the ground rules on) */
 static int hw_tie_counted(const hw_build_ctx *x, const gpu_trace_rec *r)
 {
@@ -1699,7 +1688,7 @@ static void hw_build_job(void *vc, int k)
 {
     hw_build_ctx *x = (hw_build_ctx *)vc; hw_chunk *ck = &x->ch[k]; const gpu_compose_in *in = x->in;
     const double fw = x->fw, fh = x->fh; const float DS = x->DS;
-    vec *pv = &ck->poly; pv->n = 0; ck->line.n = 0; ck->info.n = 0; ck->point.n = 0; ck->seg.n = 0; ck->fail = 0;
+    vec *pv = &ck->poly; pv->n = 0; ck->line.n = 0; ck->info.n = 0; ck->point.n = 0; ck->seg.n = 0; ck->fail = 0; ck->has_pt = 0;
 #define HNDCX(x) ((float)((x) * 2.0 / fw - 1.0))
 #define HNDCY(y) ((float)(1.0 - (y) * 2.0 / fh))
 #define HSEG(hf, hc, hk) do { if ((hc) && !hw_seg_push(&ck->seg, (hf), (hc), (hk))) { ck->fail = 1; return; } } while (0)
@@ -1745,12 +1734,12 @@ static void hw_build_job(void *vc, int k)
             /* The same-object tie (hw_poly_tie). The exact rule: a later face wins while its depth is at least 0.9999 of the depth stored. The stored
              * depth here is already scaled, so the k-th face of a run of one object's faces takes 1 / 0.9999^k: each then beats the one before it as in
              * the exact compositor (a single 1 / 0.9999 for every face gave the faces of a run equal standing, and rounding picked between a hangar
-             * door's overlapping faces pixel by pixel: R49; F117_HW_POLY_TIE_RUNS=0 the old way). The run is decided before clipping and counted from
+             * door's overlapping faces pixel by pixel: R49). The run is decided before clipping and counted from
              * the record stream, so a clipped-away face and a chunk boundary do not restart it. */
             double tie_scale = 1.0;
             if (hw_tie_counted(x, r)) {
                 const uint32_t obj = r->paint_owner >> 12;
-                if (prev_obj == 0xFFFFFFFFu && x->poly_tie_runs) {         /* the chunk's first counted face: count the run before it */
+                if (prev_obj == 0xFFFFFFFFu) {         /* the chunk's first counted face: count the run before it */
                     run_k = 0;
                     for (uint32_t j = i; j-- > 0; ) {
                         const gpu_trace_rec *q = trace_record_at(in, j);
@@ -1760,7 +1749,7 @@ static void hw_build_job(void *vc, int k)
                     }
                 } else if (obj == prev_obj) run_k++;
                 else run_k = 0;
-                if (run_k) tie_scale = x->poly_tie_runs ? pow(0.9999, (double)run_k) : 0.9999;
+                if (run_k) tie_scale = pow(0.9999, (double)run_k);
                 prev_obj = obj;
             }
             hw_dv c[40]; const int m = hw_clip(r->v, r->n, nz, c); if (m < 3) continue;
@@ -1813,8 +1802,7 @@ static void hw_build_job(void *vc, int k)
             if (L < 1e-6) { dx = 1; dy = 0; L = 1; }
             const double nx = -dy / L * hwid, ny = dx / L * hwid, ex = dx / L * hwid, ey = dy / L * hwid;
             const double ax0 = ax - ex, ay0 = ay - ey, bx0 = bx + ex, by0 = by + ey;
-            static double line_tol = -1.0;   /* F117_HW_LINE_TOL: the strokes' depth allowance (default 0.97, the decal tolerance); diagnostic for R49 */
-            if (line_tol < 0.0) { const char *e = getenv("F117_HW_LINE_TOL"); line_tol = e ? atof(e) : 0.97; if (line_tol <= 0.0) line_tol = 0.97; }
+            const double line_tol = 0.97;   /* the strokes' depth allowance (the decal tolerance) */
             const float da = (float)(bias * sc / a.z * DS / line_tol), db = (float)(bias * sc / b.z * DS / line_tol);
             const uint32_t pi = r->paint_index;
             /* A light or dot is a line with equal ends: with hw_stroke_depth a list of its own, drawn after the lines, carrying its object (and whether it is ground) and its centre. */
@@ -1823,6 +1811,16 @@ static void hw_build_job(void *vc, int k)
             uint32_t own = x->stroke_depth ? 8u | ((r->paint_owner & 0x800u) ? 64u : 0u) | (r->paint_owner & 0xFFFFF000u) : 8u;
             if (in->late_palette && pi == 0x0D) own |= 128u;
             const uint32_t centre = is_point ? ax >= 0 && ay >= 0 && ax < 8191 && ay < 8191 ? (uint32_t)(ax * 8.0 + 0.5) << 16 | (uint32_t)(ay * 8.0 + 0.5) : 0xFFFFFFFFu : 0u;      /* eighths of a pixel; all ones: off the picture */
+            if (is_point) {
+                int x0 = (int)floor(ax - hwid - 2.0), y0 = (int)floor(ay - hwid - 2.0);
+                int x1 = (int)ceil(ax + hwid + 2.0), y1 = (int)ceil(ay + hwid + 2.0);
+                if (x0 < 0) x0 = 0; if (y0 < 0) y0 = 0;
+                if (x1 > (int)fw) x1 = (int)fw; if (y1 > (int)fh) y1 = (int)fh;
+                if (x0 < x1 && y0 < y1) {
+                    if (!ck->has_pt) { ck->pt_x0 = x0; ck->pt_y0 = y0; ck->pt_x1 = x1; ck->pt_y1 = y1; ck->has_pt = 1; }
+                    else { if (x0 < ck->pt_x0) ck->pt_x0 = x0; if (y0 < ck->pt_y0) ck->pt_y0 = y0; if (x1 > ck->pt_x1) ck->pt_x1 = x1; if (y1 > ck->pt_y1) ck->pt_y1 = y1; }
+                }
+            }
             if (is_point && x->point_instances) {
                 const size_t offset = lv->n;
                 if (!vec_reserve(lv, offset + sizeof(hw_point))) { ck->fail = 1; return; }
@@ -1922,13 +1920,14 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
     const double fw = (double)tw, fh = (double)h;
     int nch = 1;
     size_t nvtx = 0, info_first = 0, info_count = 0;
+    int has_pt = 0, pt_x0 = tw, pt_y0 = h, pt_x1 = 0, pt_y1 = 0;
     hw_copy_ctx cc; memset(&cc, 0, sizeof cc);
     {   /* the vertices on the setup pool, in contiguous chunks of the records: the same vertices in the same order as one serial pass, merged here */
         static int serial = -1; if (serial < 0) serial = getenv("F117_HW_BUILD_SERIAL") != NULL;     /* =1: one chunk, the serial order (the check that the chunks merge to the same vertices) */
         nch = in->nrec >= 4096 && !serial ? HW_CHUNKS : 1;
         static int clip_bands = -1;
         if (clip_bands < 0) { const char *e = getenv("F117_HW_CLIP_BANDS"); clip_bands = !(e && atoi(e) == 0); }
-        hw_build_ctx bx = { in, s->hw.ch, fw, fh, DS, clip_bands, hw_ground_ties(), hw_poly_tie(), hw_square_lines(), hw_poly_tie_runs(), hw_stroke_depth(), g->hw.point_instances };
+        hw_build_ctx bx = { in, s->hw.ch, fw, fh, DS, clip_bands, hw_ground_ties(), hw_poly_tie(), hw_square_lines(), hw_stroke_depth(), g->hw.point_instances };
         if (in->nscene > 0 && in->nscene < in->nrec) {
             const uint32_t nlines = in->nrec - in->nscene;
             for (int k = 0; k < nch; k++) {
@@ -1948,6 +1947,10 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
         size_t base = 0;
         for (int k = 0; k < nch; k++) {
             const hw_chunk *c = &s->hw.ch[k];
+            if (c->has_pt) {
+                if (!has_pt) { pt_x0 = c->pt_x0; pt_y0 = c->pt_y0; pt_x1 = c->pt_x1; pt_y1 = c->pt_y1; has_pt = 1; }
+                else { if (c->pt_x0 < pt_x0) pt_x0 = c->pt_x0; if (c->pt_y0 < pt_y0) pt_y0 = c->pt_y0; if (c->pt_x1 > pt_x1) pt_x1 = c->pt_x1; if (c->pt_y1 > pt_y1) pt_y1 = c->pt_y1; }
+            }
             const int cnseg = (int)(c->seg.n / sizeof(hw_seg));
             const hw_seg *cs = (const hw_seg *)c->seg.p;
             for (int j = 0; j < cnseg; j++) {
@@ -1985,7 +1988,7 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
     }
     static int no_fused_hw = -1;
     if (no_fused_hw < 0) { const char *e = getenv("F117_NO_FUSED_REPLACE"); no_fused_hw = e && atoi(e) != 0; }
-    const int need_export = !in->late_palette && (no_fused_hw || !g->hw.preplace_tex || !g->targets[0]);
+    const int need_export = !in->late_palette && (no_fused_hw || !hw_fuse_resolve() || !g->hw.preplace_tex || !g->targets[0]);
     if (need_export) {
         gbuf *expbufs[] = { &s->colour, &s->invz, &s->strokez };
         for (int k = 0; k < 3; k++) if (!gbuf_ensure(g->dev, expbufs[k], RW, pbytes)) return 0;
@@ -2023,21 +2026,27 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
         if (S[k].kind == HK_ZRESET) { if (rp) { SDL_EndGPURenderPass(rp); rp = NULL; } clear_depth = 1; continue; }
         if (S[k].kind == HK_POINT) {       /* the line information the lights read: its own pass, with the scene's depth */
             if (rp) { SDL_EndGPURenderPass(rp); rp = NULL; }
-            for (int e = 0; e < 2; e++) {      /* first the last line at each pixel, with the scene's depth as it is, then the nearest one */
-                SDL_GPUColorTargetInfo ei; memset(&ei, 0, sizeof ei); ei.texture = s->hw.edge[e]; ei.load_op = SDL_GPU_LOADOP_CLEAR; ei.store_op = SDL_GPU_STOREOP_STORE;
-                SDL_GPUDepthStencilTargetInfo di; memset(&di, 0, sizeof di); di.texture = s->hw.dpt; di.load_op = di.stencil_load_op = clear_depth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
-                di.store_op = di.stencil_store_op = SDL_GPU_STOREOP_STORE;
-                clear_depth = 0;
-                SDL_GPURenderPass *ep = SDL_BeginGPURenderPass(cb, &ei, 1, &di);
-                if (!ep) { fprintf(stderr, "[hw-raster] line information pass refused: %s\n", SDL_GetError()); SDL_CancelGPUCommandBuffer(cb); return 0; }
-                SDL_GPUBufferBinding eb = { s->hw.vb, 0 }; SDL_BindGPUVertexBuffers(ep, 0, &eb, 1);
-                for (int pass = 0; pass < 2 && info_count; pass++) {
-                    static const int pipe[2][2] = { { HK_EDGE_LAST, HK_EDGE_LAST_GROUND }, { HK_EDGE_UNDER, HK_EDGE_NEAR } }, ref[2][2] = { { 1, 2 }, { 2, 1 } };
-                    SDL_BindGPUGraphicsPipeline(ep, g->hw.pipe[pipe[e][pass]]);
-                    SDL_SetGPUStencilReference(ep, (Uint8)ref[e][pass]);
-                    SDL_DrawGPUPrimitives(ep, (Uint32)info_count, 1, (Uint32)info_first, 0);
+            if (info_count || s->hw.edge_dirty) {
+                const SDL_Rect pt_sc = { pt_x0, pt_y0, pt_x1 - pt_x0, pt_y1 - pt_y0 };
+                const int use_sc = hw_edge_scissor() && info_count && has_pt && pt_sc.w > 0 && pt_sc.h > 0;
+                for (int e = 0; e < 2; e++) {      /* first the last line at each pixel, with the scene's depth as it is, then the nearest one */
+                    SDL_GPUColorTargetInfo ei; memset(&ei, 0, sizeof ei); ei.texture = s->hw.edge[e]; ei.load_op = SDL_GPU_LOADOP_CLEAR; ei.store_op = SDL_GPU_STOREOP_STORE;
+                    SDL_GPUDepthStencilTargetInfo di; memset(&di, 0, sizeof di); di.texture = s->hw.dpt; di.load_op = di.stencil_load_op = clear_depth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD;
+                    di.store_op = di.stencil_store_op = SDL_GPU_STOREOP_STORE;
+                    clear_depth = 0;
+                    SDL_GPURenderPass *ep = SDL_BeginGPURenderPass(cb, &ei, 1, &di);
+                    if (!ep) { fprintf(stderr, "[hw-raster] line information pass refused: %s\n", SDL_GetError()); SDL_CancelGPUCommandBuffer(cb); return 0; }
+                    if (use_sc) SDL_SetGPUScissor(ep, &pt_sc);
+                    SDL_GPUBufferBinding eb = { s->hw.vb, 0 }; SDL_BindGPUVertexBuffers(ep, 0, &eb, 1);
+                    for (int pass = 0; pass < 2 && info_count; pass++) {
+                        static const int pipe[2][2] = { { HK_EDGE_LAST, HK_EDGE_LAST_GROUND }, { HK_EDGE_UNDER, HK_EDGE_NEAR } }, ref[2][2] = { { 1, 2 }, { 2, 1 } };
+                        SDL_BindGPUGraphicsPipeline(ep, g->hw.pipe[pipe[e][pass]]);
+                        SDL_SetGPUStencilReference(ep, (Uint8)ref[e][pass]);
+                        SDL_DrawGPUPrimitives(ep, (Uint32)info_count, 1, (Uint32)info_first, 0);
+                    }
+                    SDL_EndGPURenderPass(ep);
                 }
-                SDL_EndGPURenderPass(ep);
+                s->hw.edge_dirty = info_count > 0;
             }
         }
         if (!rp) {
@@ -2092,7 +2101,11 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
     }
     if (rp) SDL_EndGPURenderPass(rp);
     profile_mark(g, cb, "hw_raster_end");
-    if (!in->late_palette && !hw_resolve(g, s, cb)) { SDL_CancelGPUCommandBuffer(cb); return 0; }
+    s->hw_resolved = 0;
+    if (need_export) {
+        if (!hw_resolve(g, s, cb)) { SDL_CancelGPUCommandBuffer(cb); return 0; }
+        s->hw_resolved = 1;
+    }
     s->hw_used = 1;
     s->hw_exported = 0;
     if (need_export) {
@@ -2145,7 +2158,7 @@ int gpu_compose_begin(gpu_compose *g, const gpu_compose_in *in)
     profile_set->profile_pending = profile_set->profile != NULL;
 #endif
     faces_wait(SC(g));       /* a previous call on this set that returned early may have left the face list running */
-    GS(g)->begun = 0; GS(g)->hw_used = 0; GS(g)->hw_exported = 0;
+    GS(g)->begun = 0; GS(g)->hw_used = 0; GS(g)->hw_resolved = 0; GS(g)->hw_exported = 0;
     const Uint64 t_start = SDL_GetTicksNS();
     if (hw_on() && hw_begin(g, in, t_start)) return 1;
     if (in->late_palette) return 0;
@@ -2153,11 +2166,8 @@ int gpu_compose_begin(gpu_compose *g, const gpu_compose_in *in)
     const size_t px = (size_t)tw * h;
     if (px * 4 > 0x7FFFFFFFu) { say(g, "the picture is too large"); return 0; }
 
-    {   const char *sea_env = getenv("F117_SMOOTH_SEA");
-        g_smooth_sea = !sea_env || atoi(sea_env) != 0;
-        g_square_pen = square_pen_enabled();
+    {   g_square_pen = square_pen_enabled();
         g_q_check = g_plane_check = getenv("F117_BIN_CHECK") != NULL;
-        g_plane_full = getenv("F117_PLANE_FULL") != NULL;
         g_cyc_on = getenv("F117_CLASSIFY_COUNTERS") != NULL;      /* the per-record counters (F117_REMASTER_TIMING alone prints the phases without them) */
         exact_on(); decal_faces_enabled();
     }
@@ -2204,49 +2214,7 @@ int gpu_compose_begin(gpu_compose *g, const gpu_compose_in *in)
             CADD(g_cyc, 0, CYC() - cb); CADD(g_cnt, 0, 1);
         }
     }
-    /* Part B (14 November 2026), F117_GPU_BANDS_FIRST (on by default, =0 off): the bands pass (the clear, the sky and ground) needs only the band triangles built above, not the polygons
-     * and lines the CPU classifies, bins and packs next. So it is uploaded and submitted now, in a command buffer of its own, and the GPU runs it while the CPU
-     * does that setup; the main submission below then leaves the bands out. The passes, their order and their data are the same (command buffers run in
-     * submission order), so the result is the same. Not with the per-pass timing or the timestamp profile, which time the passes in one buffer. */
-    static int bands_first = -1;
-    if (bands_first < 0) { const char *bf = getenv("F117_GPU_BANDS_FIRST"); bands_first = (bf && bf[0] == '1') && !getenv("F117_GPU_PASS_TIMES") && !getenv("F117_GPU_TIMESTAMP_LOG"); }
-    int did_bands = 0;
     const Uint64 t_bands_built = SDL_GetTicksNS();
-    if (bands_first) {
-        const SDL_GPUBufferUsageFlags rb = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, rwb = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
-        const Uint32 pb = (Uint32)(px * 4), bb = (Uint32)((nband ? nband : 1) * 256);
-        int ok = gbuf_ensure(g->dev, &GS(g)->bt, rb, bb);
-        gbuf *early[] = { &GS(g)->colour, &GS(g)->index_, &GS(g)->invz, &GS(g)->owner };
-        for (int k = 0; ok && k < 4; k++) ok = gbuf_ensure(g->dev, early[k], rwb, pb);
-        if (ok && GS(g)->upb_cap < bb) {
-            if (GS(g)->upb) SDL_ReleaseGPUTransferBuffer(g->dev, GS(g)->upb);
-            SDL_GPUTransferBufferCreateInfo ti = { SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, bb + bb / 2, 0 };
-            GS(g)->upb = SDL_CreateGPUTransferBuffer(g->dev, &ti); GS(g)->upb_cap = GS(g)->upb ? ti.size : 0;
-            ok = GS(g)->upb != NULL;
-        }
-        if (ok) {
-            Uint8 *m = (Uint8 *)SDL_MapGPUTransferBuffer(g->dev, GS(g)->upb, true);
-            ok = m != NULL;
-            if (ok) { memset(m, 0, bb); if (nband) memcpy(m, bw, (size_t)nband * 256); SDL_UnmapGPUTransferBuffer(g->dev, GS(g)->upb); }
-        }
-        SDL_GPUCommandBuffer *cb0 = ok ? SDL_AcquireGPUCommandBuffer(g->dev) : NULL;
-        if (cb0) {
-            SDL_GPUCopyPass *cp0 = SDL_BeginGPUCopyPass(cb0);
-            SDL_GPUTransferBufferLocation from = { GS(g)->upb, 0 }; SDL_GPUBufferRegion to = { GS(g)->bt.buf, 0, bb };
-            SDL_UploadToGPUBuffer(cp0, &from, &to, false);
-            SDL_EndGPUCopyPass(cp0);
-            SDL_GPUStorageBufferReadWriteBinding rw[4] = { { GS(g)->colour.buf, false }, { GS(g)->index_.buf, false }, { GS(g)->invz.buf, false }, { GS(g)->owner.buf, false } };
-            const Uint32 u[4] = { (Uint32)tw, (Uint32)h, nband, exact_on() ? 1u : 0u };
-            SDL_GPUComputePass *c = SDL_BeginGPUComputePass(cb0, NULL, 0, rw, 4);
-            SDL_BindGPUComputePipeline(c, g->p_bands);
-            SDL_BindGPUComputeStorageBuffers(c, 0, &GS(g)->bt.buf, 1);
-            SDL_PushGPUComputeUniformData(cb0, 0, u, sizeof u);
-            SDL_DispatchGPUCompute(c, ((Uint32)tw + 63) / 64, (Uint32)h, 1);
-            SDL_EndGPUComputePass(c);
-            SDL_SubmitGPUCommandBuffer(cb0);
-            did_bands = 1;
-        }
-    }
     SC(g)->faces_early = 0;       /* set by classify_records when it started the face list itself */
     const Uint64 t_pre_classify = SDL_GetTicksNS();
     if (!classify_records(g, in, tw, h, sw, &nstrokes)) return 0;
@@ -2255,7 +2223,7 @@ int gpu_compose_begin(gpu_compose *g, const gpu_compose_in *in)
         if (on) {
             const Uint64 now = SDL_GetTicksNS();
             a += (t_bands_built - t_start) / 1e6; b += (t_pre_classify - t_bands_built) / 1e6; c2 += (now - t_pre_classify) / 1e6;
-            if (++n % 60 == 0) fprintf(stderr, "[classify-split] phase: before bands %.2f ms, bands-first upload+submit %.2f, classify_records %.2f\n", a / n, b / n, c2 / n);
+            if (++n % 60 == 0) fprintf(stderr, "[classify-split] phase: before bands %.2f ms, after bands %.2f, classify_records %.2f\n", a / n, b / n, c2 / n);
         }
     }
     CADD(g_cyc, 5, CYC() - c_loop); CADD(g_cnt, 5, 1);
@@ -2341,7 +2309,6 @@ int gpu_compose_begin(gpu_compose *g, const gpu_compose_in *in)
         static up_piece pieces_s[GSETS][512]; up_piece *pieces = pieces_s[g_set_tls]; int np = 0, spill = 0;
         for (int k = 0; k < nseg; k++) {
             const Uint32 bytes = segs[k].bytes;
-            if (did_bands && k == 0) { p += (bytes + 15u) & ~15u; continue; }      /* the band triangles went in the early submission */
             size_t n = 0;
             if (segs[k].data) {
                 n = bytes;
@@ -2372,7 +2339,7 @@ int gpu_compose_begin(gpu_compose *g, const gpu_compose_in *in)
         for (int k = 0; k < nseg; k++) {
             SDL_GPUTransferBufferLocation from = { GS(g)->up, at };
             SDL_GPUBufferRegion to = { segs[k].b->buf, 0, segs[k].bytes };
-            if (!(did_bands && k == 0)) SDL_UploadToGPUBuffer(cp, &from, &to, false);
+            SDL_UploadToGPUBuffer(cp, &from, &to, false);
             at += (segs[k].bytes + 15u) & ~15u;
         }
     }
@@ -2381,8 +2348,8 @@ int gpu_compose_begin(gpu_compose *g, const gpu_compose_in *in)
     Uint64 pmark = SDL_GetTicksNS();
     if (pass_times_on()) { pmark = t_setup; pass_split(g, &cb, 0, &pmark); if (!cb) return 0; }
 
-    SDL_GPUBuffer *b_colour = GS(g)->colour.buf, *b_index = GS(g)->index_.buf, *b_invz = GS(g)->invz.buf, *b_owner = GS(g)->owner.buf, *b_strokez = GS(g)->strokez.buf, *b_out = GS(g)->outpix.buf;
-    if (!did_bands) {   /* bands: the clear, the sky and ground, depth and owner zero (already submitted with F117_GPU_BANDS_FIRST) */
+    SDL_GPUBuffer *b_colour = GS(g)->colour.buf, *b_index = GS(g)->index_.buf, *b_invz = GS(g)->invz.buf, *b_owner = GS(g)->owner.buf, *b_strokez = GS(g)->strokez.buf;
+    {   /* bands: the clear, the sky and ground, depth and owner zero */
         SDL_GPUStorageBufferReadWriteBinding rw[4] = { { b_colour, false }, { b_index, false }, { b_invz, false }, { b_owner, false } };
         const Uint32 u[4] = { (Uint32)tw, (Uint32)h, nband, exact_on() ? 1u : 0u };
         SDL_GPUComputePass *c = SDL_BeginGPUComputePass(cb, NULL, 0, rw, 4);
@@ -2515,14 +2482,13 @@ int gpu_compose_finish(gpu_compose *g, const uint8_t *src, const uint8_t *tag, c
         }
         SDL_UnmapGPUTransferBuffer(g->dev, GS(g)->up2);
     }
-    static int split = -1, twice = -1, no_fused = -1;
+    static int split = -1, no_fused = -1;
     if (split < 0) {
         split = getenv("F117_GPU_PRESENT_SPLIT") != NULL;
-        twice = getenv("F117_GPU_PRESENT_TWICE") != NULL;
         const char *nf = getenv("F117_NO_FUSED_REPLACE"); no_fused = nf && atoi(nf) != 0;
     }
-    const int fused_hw = !no_fused && GS(g)->hw_used && !GS(g)->hw_exported && g->hw.preplace_tex &&
-                         g->targets[0] && !wide_out && GS(g)->hud_n == 0 && !split && !twice;
+    const int fused_hw = !no_fused && hw_fuse_resolve() && GS(g)->hw_used && !GS(g)->hw_exported && g->hw.preplace_tex &&
+                         g->targets[0] && !wide_out && GS(g)->hud_n == 0 && !split;
     if (!fused_hw) {
         const SDL_GPUBufferUsageFlags RW = SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ | SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_WRITE;
         gbuf *fb[] = { &GS(g)->colour, &GS(g)->invz, &GS(g)->strokez, &GS(g)->outpix };
@@ -2553,17 +2519,16 @@ int gpu_compose_finish(gpu_compose *g, const uint8_t *src, const uint8_t *tag, c
     }
     SDL_EndGPUCopyPass(cp);
     profile_mark(g, cb, "picture_upload_end");
-    if (late_palette && !hw_resolve(g, GS(g), cb)) { SDL_CancelGPUCommandBuffer(cb); return 0; }
     SDL_GPUBuffer *b_colour = GS(g)->colour.buf, *b_invz = GS(g)->invz.buf, *b_strokez = GS(g)->strokez.buf, *b_out = GS(g)->outpix.buf;
     if (fused_hw) {
         if (late_palette) profile_mark(g, cb, "hw_export_end");
         SDL_GPUStorageTextureReadWriteBinding tb = { g->targets[g->cur_write], 0, 0, false };
-        SDL_GPUTexture *rt[2] = { GS(g)->hw.tout, GS(g)->hw.pt[3] };
+        SDL_GPUTexture *rt[5] = { GS(g)->hw.pt[0], GS(g)->hw.pt[1], GS(g)->hw.pt[2], GS(g)->hw.pt[3], GS(g)->hw.tpal };
         SDL_GPUBuffer *ro[4] = { GS(g)->tf.buf, GS(g)->src.buf, GS(g)->tag.buf, GS(g)->dac.buf };
         const int32_t u[12] = { w, h, tw, GS(g)->params.xoff, GS(g)->params.x0, GS(g)->params.x1, GS(g)->params.y0, GS(g)->params.y1, GS(g)->params.complete, 0, 0, 0 };
         SDL_GPUComputePass *c = SDL_BeginGPUComputePass(cb, &tb, 1, NULL, 0);
         SDL_BindGPUComputePipeline(c, g->hw.preplace_tex);
-        SDL_BindGPUComputeStorageTextures(c, 0, rt, 2);
+        SDL_BindGPUComputeStorageTextures(c, 0, rt, 5);
         SDL_BindGPUComputeStorageBuffers(c, 0, ro, 4);
         SDL_PushGPUComputeUniformData(cb, 0, u, sizeof u);
         SDL_DispatchGPUCompute(c, ((Uint32)tw + 15) / 16, ((Uint32)h + 15) / 16, 1);
@@ -2572,6 +2537,10 @@ int gpu_compose_finish(gpu_compose *g, const uint8_t *src, const uint8_t *tag, c
         profile_mark(g, cb, "hud_end");
         profile_mark(g, cb, "present_end");
     } else {
+        if (GS(g)->hw_used && (late_palette || !GS(g)->hw_resolved)) {
+            if (!hw_resolve(g, GS(g), cb)) { SDL_CancelGPUCommandBuffer(cb); return 0; }
+            GS(g)->hw_resolved = 1;
+        }
         if (GS(g)->hw_used && !GS(g)->hw_exported) {
             SDL_GPUStorageBufferReadWriteBinding rw3[3] = { { b_colour, false }, { b_invz, false }, { b_strokez, false } };
             SDL_GPUComputePass *ce = SDL_BeginGPUComputePass(cb, NULL, 0, rw3, 3);
@@ -2597,11 +2566,6 @@ int gpu_compose_finish(gpu_compose *g, const uint8_t *src, const uint8_t *tag, c
         SDL_EndGPUComputePass(c);
     }
     profile_mark(g, cb, "replace_end");
-    {   /* diagnostic: strokes per picture handed to the GPU, and F117_GPU_HUD_SKIPDRAW (they are recorded and not drawn: the HUD lines vanish if the path is live) */
-        static unsigned long long pics, strokes; static int skip = -1; if (skip < 0) skip = getenv("F117_GPU_HUD_SKIPDRAW") != NULL;
-        if (GS(g)->hud_n > 0) { pics++; strokes += (unsigned long long)GS(g)->hud_n; if (pics % 600 == 1) fprintf(stderr, "[gpu-hud] %llu pictures with GPU strokes, %.1f strokes each\n", pics, (double)strokes / pics); }
-        if (skip) GS(g)->hud_n = 0;
-    }
     if (GS(g)->hud_n > 0 && g->p_hud) {   /* GPU step A: the HUD strokes over the picture */
         const int ns = GS(g)->hud_n; GS(g)->hud_n = 0;
         const Uint32 bytes = (Uint32)ns * 64u;
@@ -2656,15 +2620,6 @@ int gpu_compose_finish(gpu_compose *g, const uint8_t *src, const uint8_t *tag, c
         SDL_PushGPUComputeUniformData(cb, 0, u, sizeof u);
         SDL_DispatchGPUCompute(c, ((Uint32)tw + 15) / 16, ((Uint32)h + 15) / 16, 1);
         SDL_EndGPUComputePass(c);
-        if (twice) {
-            SDL_GPUStorageTextureReadWriteBinding tb2 = { g->targets[g->cur_write ^ 1], 0, 0, false };
-            SDL_GPUComputePass *c2 = SDL_BeginGPUComputePass(cb, &tb2, 1, NULL, 0);
-            SDL_BindGPUComputePipeline(c2, g->p_present);
-            SDL_BindGPUComputeStorageBuffers(c2, 0, &b_out, 1);
-            SDL_PushGPUComputeUniformData(cb, 0, u, sizeof u);
-            SDL_DispatchGPUCompute(c2, ((Uint32)tw + 15) / 16, ((Uint32)h + 15) / 16, 1);
-            SDL_EndGPUComputePass(c2);
-        }
     }
     profile_mark(g, cb, "present_end");
     }
@@ -2786,32 +2741,115 @@ void gpu_compose_warmup_pass(gpu_compose *g)
         SDL_ReleaseGPUFence(g->dev, g->warmup_fence);
         g->warmup_fence = NULL;
     }
-    gset *s = &g->set[0];
     SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(g->dev);
     if (!cb) return;
-    const int ntarget = hw_stroke_depth() ? 5 : 4;
-    SDL_GPUColorTargetInfo cti[5]; memset(cti, 0, sizeof cti);
-    cti[4].texture = s->hw.surf; cti[4].load_op = SDL_GPU_LOADOP_CLEAR; cti[4].store_op = SDL_GPU_STOREOP_STORE;
-    for (int j = 0; j < 4; j++) { cti[j].texture = s->hw.pt[j]; cti[j].load_op = SDL_GPU_LOADOP_CLEAR; cti[j].store_op = SDL_GPU_STOREOP_STORE; }
-    SDL_GPUDepthStencilTargetInfo dti; memset(&dti, 0, sizeof dti);
-    dti.texture = s->hw.dpt; dti.load_op = SDL_GPU_LOADOP_CLEAR; dti.store_op = SDL_GPU_STOREOP_STORE;
-    dti.stencil_load_op = SDL_GPU_LOADOP_CLEAR; dti.stencil_store_op = SDL_GPU_STOREOP_STORE;
-    SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, cti, (Uint32)ntarget, &dti);
-    if (rp) {
-        SDL_BindGPUGraphicsPipeline(rp, g->hw.pipe[HK_POLY]);
-        SDL_SetGPUStencilReference(rp, 0);
-        SDL_GPUBufferBinding bb = { s->hw.vb, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
-        SDL_DrawGPUPrimitives(rp, 0, 1, 0, 0);
-        SDL_EndGPURenderPass(rp);
+    if (!g->warmup_done) {
+        const Uint32 zbytes = 3 * (Uint32)sizeof(hw_vtx);
+        for (int si = 0; si < GSETS; si++) {
+            gset *s = &g->set[si];
+            if (!s->hw.pt[0] || !s->hw.vb || !s->hw.up) continue;
+            Uint8 *m = (Uint8 *)SDL_MapGPUTransferBuffer(g->dev, s->hw.up, true);
+            if (m) {
+                memset(m, 0, zbytes);
+                SDL_UnmapGPUTransferBuffer(g->dev, s->hw.up);
+                SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
+                SDL_GPUTransferBufferLocation fl = { s->hw.up, 0 }; SDL_GPUBufferRegion to = { s->hw.vb, 0, zbytes };
+                SDL_UploadToGPUBuffer(cp, &fl, &to, false);
+                SDL_EndGPUCopyPass(cp);
+            }
+            const int ntarget = hw_stroke_depth() ? 5 : 4;
+            SDL_GPUColorTargetInfo cti[5]; memset(cti, 0, sizeof cti);
+            cti[4].texture = s->hw.surf; cti[4].load_op = SDL_GPU_LOADOP_CLEAR; cti[4].store_op = SDL_GPU_STOREOP_STORE;
+            for (int j = 0; j < 4; j++) { cti[j].texture = s->hw.pt[j]; cti[j].load_op = SDL_GPU_LOADOP_CLEAR; cti[j].store_op = SDL_GPU_STOREOP_STORE; }
+            SDL_GPUDepthStencilTargetInfo dti; memset(&dti, 0, sizeof dti);
+            dti.texture = s->hw.dpt; dti.load_op = SDL_GPU_LOADOP_CLEAR; dti.store_op = SDL_GPU_STOREOP_STORE;
+            dti.stencil_load_op = SDL_GPU_LOADOP_CLEAR; dti.stencil_store_op = SDL_GPU_STOREOP_STORE;
+            SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, cti, (Uint32)ntarget, &dti);
+            if (rp) {
+                SDL_GPUBufferBinding bb = { s->hw.vb, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
+                for (int pk = 0; pk < HK_POINT; pk++) {
+                    if (!g->hw.pipe[pk]) continue;
+                    SDL_BindGPUGraphicsPipeline(rp, g->hw.pipe[pk]);
+                    SDL_SetGPUStencilReference(rp, pk == HK_GROUND || pk == HK_GROUND_TIE || pk == HK_UNDER || pk == HK_GROUND_OBJ || pk == HK_LINE_GROUND ? 2 : pk == HK_OBJ ? 4 : pk == HK_LINE ? 1 : 0);
+                    SDL_DrawGPUPrimitives(rp, 3, 1, 0, 0);
+                }
+                SDL_EndGPURenderPass(rp);
+            }
+            if (hw_stroke_depth() && s->hw.edge[0] && s->hw.edge[1] && s->hw.surf) {
+                for (int e = 0; e < 2; e++) {
+                    SDL_GPUColorTargetInfo ei; memset(&ei, 0, sizeof ei); ei.texture = s->hw.edge[e]; ei.load_op = SDL_GPU_LOADOP_CLEAR; ei.store_op = SDL_GPU_STOREOP_STORE;
+                    SDL_GPUDepthStencilTargetInfo di; memset(&di, 0, sizeof di); di.texture = s->hw.dpt; di.load_op = di.stencil_load_op = SDL_GPU_LOADOP_LOAD;
+                    di.store_op = di.stencil_store_op = SDL_GPU_STOREOP_STORE;
+                    SDL_GPURenderPass *ep = SDL_BeginGPURenderPass(cb, &ei, 1, &di);
+                    if (ep) {
+                        SDL_GPUBufferBinding eb = { s->hw.vb, 0 }; SDL_BindGPUVertexBuffers(ep, 0, &eb, 1);
+                        static const int pipe[2][2] = { { HK_EDGE_LAST, HK_EDGE_LAST_GROUND }, { HK_EDGE_UNDER, HK_EDGE_NEAR } }, ref[2][2] = { { 1, 2 }, { 2, 1 } };
+                        for (int pass = 0; pass < 2; pass++) if (g->hw.pipe[pipe[e][pass]]) {
+                            SDL_BindGPUGraphicsPipeline(ep, g->hw.pipe[pipe[e][pass]]);
+                            SDL_SetGPUStencilReference(ep, (Uint8)ref[e][pass]);
+                            SDL_DrawGPUPrimitives(ep, 3, 1, 0, 0);
+                        }
+                        SDL_EndGPURenderPass(ep);
+                    }
+                }
+                s->hw.edge_dirty = 1;
+                if (g->hw.pipe[HK_POINT]) {
+                    for (int j = 0; j < 4; j++) cti[j].load_op = SDL_GPU_LOADOP_LOAD;
+                    dti.load_op = dti.stencil_load_op = SDL_GPU_LOADOP_LOAD;
+                    SDL_GPURenderPass *pp = SDL_BeginGPURenderPass(cb, cti, 4, &dti);
+                    if (pp) {
+                        SDL_GPUBufferBinding pb = { s->hw.vb, 0 }; SDL_BindGPUVertexBuffers(pp, 0, &pb, 1);
+                        SDL_GPUTextureSamplerBinding tb[3] = { { s->hw.edge[0], g->hw.smp }, { s->hw.edge[1], g->hw.smp }, { s->hw.surf, g->hw.smp } };
+                        SDL_BindGPUGraphicsPipeline(pp, g->hw.pipe[HK_POINT]);
+                        SDL_BindGPUFragmentSamplers(pp, 0, tb, 3);
+                        if (g->hw.point_instances) SDL_DrawGPUPrimitives(pp, 6, 1, 0, 0);
+                        else SDL_DrawGPUPrimitives(pp, 3, 1, 0, 0);
+                        SDL_EndGPURenderPass(pp);
+                    }
+                }
+            }
+            if (g->hw.preplace_tex && g->targets[si] && s->tf.buf && s->src.buf && s->tag.buf && s->dac.buf) {
+                SDL_GPUStorageTextureReadWriteBinding tb = { g->targets[si], 0, 0, false };
+                SDL_GPUTexture *rt[5] = { s->hw.pt[0], s->hw.pt[1], s->hw.pt[2], s->hw.pt[3], s->hw.tpal };
+                SDL_GPUBuffer *ro[4] = { s->tf.buf, s->src.buf, s->tag.buf, s->dac.buf };
+                const int32_t u[12] = { 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                SDL_GPUComputePass *c = SDL_BeginGPUComputePass(cb, &tb, 1, NULL, 0);
+                if (c) {
+                    SDL_BindGPUComputePipeline(c, g->hw.preplace_tex);
+                    SDL_BindGPUComputeStorageTextures(c, 0, rt, 5);
+                    SDL_BindGPUComputeStorageBuffers(c, 0, ro, 4);
+                    SDL_PushGPUComputeUniformData(cb, 0, u, sizeof u);
+                    SDL_DispatchGPUCompute(c, 1, 1, 1);
+                    SDL_EndGPUComputePass(c);
+                }
+            }
+        }
+        g->warmup_done = 1;
+    } else {
+        gset *s = &g->set[0];
+        const int ntarget = hw_stroke_depth() ? 5 : 4;
+        SDL_GPUColorTargetInfo cti[5]; memset(cti, 0, sizeof cti);
+        cti[4].texture = s->hw.surf; cti[4].load_op = SDL_GPU_LOADOP_CLEAR; cti[4].store_op = SDL_GPU_STOREOP_STORE;
+        for (int j = 0; j < 4; j++) { cti[j].texture = s->hw.pt[j]; cti[j].load_op = SDL_GPU_LOADOP_CLEAR; cti[j].store_op = SDL_GPU_STOREOP_STORE; }
+        SDL_GPUDepthStencilTargetInfo dti; memset(&dti, 0, sizeof dti);
+        dti.texture = s->hw.dpt; dti.load_op = SDL_GPU_LOADOP_CLEAR; dti.store_op = SDL_GPU_STOREOP_STORE;
+        dti.stencil_load_op = SDL_GPU_LOADOP_CLEAR; dti.stencil_store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass *rp = SDL_BeginGPURenderPass(cb, cti, (Uint32)ntarget, &dti);
+        if (rp) {
+            SDL_BindGPUGraphicsPipeline(rp, g->hw.pipe[HK_POLY]);
+            SDL_SetGPUStencilReference(rp, 0);
+            SDL_GPUBufferBinding bb = { s->hw.vb, 0 }; SDL_BindGPUVertexBuffers(rp, 0, &bb, 1);
+            SDL_DrawGPUPrimitives(rp, 0, 1, 0, 0);
+            SDL_EndGPURenderPass(rp);
+        }
+        if (!hw_fuse_resolve() || !g->hw.preplace_tex || !g->targets[0]) hw_resolve(g, s, cb);
     }
-    hw_resolve(g, s, cb);
     g->warmup_fence = SDL_SubmitGPUCommandBufferAndAcquireFence(cb);
 }
 
 SDL_GPUTexture *gpu_compose_target(gpu_compose *g, int i) { return g && i >= 0 && i < 2 ? g->targets[i] : NULL; }
 int gpu_compose_last_written(const gpu_compose *g) { return g ? g->last_written : 0; }
 
-int g_read_other;
 int gpu_compose_read_target(gpu_compose *g, uint32_t *out)
 {
     if (!g || !g->targets[0] || !out) return 0;
@@ -2826,7 +2864,7 @@ int gpu_compose_read_target(gpu_compose *g, uint32_t *out)
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
     SDL_GPUTextureRegion tr;
     memset(&tr, 0, sizeof tr);
-    tr.texture = g->targets[g_read_other ? g->last_written ^ 1 : g->last_written]; tr.w = (Uint32)g->tgt_w; tr.h = (Uint32)g->tgt_h; tr.d = 1;
+    tr.texture = g->targets[g->last_written]; tr.w = (Uint32)g->tgt_w; tr.h = (Uint32)g->tgt_h; tr.d = 1;
     SDL_GPUTextureTransferInfo xi = { g->tgt_down, 0, 0, 0 };
     SDL_DownloadFromGPUTexture(cp, &tr, &xi);
     SDL_EndGPUCopyPass(cp);

@@ -81,16 +81,16 @@ def run(app, data, session, out, timeout=45):
     require((session/"save-start").is_dir(), "settings check needs private starting saves")
     base="presentation = original\nsound = ask\nroland = off\n"
     changed=base+f"data = {data}\nmt32-roms = kept-rom-folder\nips = 9000000\ncrt = yes\nfixes = custom\nfix = D4\nremap = Q:W\npad-keys = 2:G\npad-invert-x = yes\n"
-    # Root rows: Video settings (0), six main settings (1-6), Audio (7), Advanced (8), Save (9), ..., Reset (14), Close (15).
+    # Root rows: Video settings (0), Fixes (1), Controls (2), Audio (3), Advanced (4), Save (5), ..., Reset (10), Close (11).
     down=lambda n:["Down"]*n
     cases=[
-        ("audio",base,["Open"]+down(7)+["Return","Escape","Escape"],"audio",None,[]),
-        ("advanced",base,["Open"]+down(8)+["Return","Escape","Escape"],"advanced",None,[]),
+        ("audio",base,["Open"]+down(3)+["Return","Escape","Escape"],"audio",None,[]),
+        ("advanced",base,["Open"]+down(4)+["Return","Escape","Escape"],"advanced",None,[]),
         ("keys-remap",base,["OpenKeys","Return","Q","Escape"],"keys-tab",None,[]),
         ("keys-restore",base+"remap = Q:=,=:Q\n",["OpenKeys","Backspace","Escape"],"keys-tab",None,[]),
-        ("reset",changed,["Open"]+down(14)+["Return"]+["Up"]*5+["Return"],"reset",None,["--ips","9000000","--crt","--engine","interp","--fix","none","--remap","A:B","--pad-keys","3:B"]),
-        ("cancel-reset",changed,["Open"]+down(14)+["Return","Escape"],"reset",None,[]),
-        ("fresh restart",base,["Open","Return","Right","Escape"]+down(9)+["Return"],None,None,["--presentation","original"]),
+        ("reset",changed,["Open"]+down(10)+["Return"]+["Up"]*5+["Return"],"reset",None,["--ips","9000000","--crt","--engine","interp","--fix","none","--remap","A:B","--pad-keys","3:B"]),
+        ("cancel-reset",changed,["Open"]+down(10)+["Return","Escape"],"reset",None,[]),
+        ("fresh restart",base,["Open","Return","Right","Escape"]+down(5)+["Return"],None,None,["--presentation","original"]),
     ]
     report=dict(app_sha256=digest(app),checker_sha256=digest(__file__),cases=[])
     started=time.monotonic()
@@ -103,7 +103,6 @@ def run(app, data, session, out, timeout=45):
         if name!="fresh restart":env["F117_RESTART_DRYRUN"]="1"
         if shot_state=="keys-tab":env.update(F117_MENU_SHOT=str(folder/"menu.ppm"),F117_REF_AUTOTEST="1")
         elif shot_state:env.update(F117_MENU_SHOT=str(folder/"menu.ppm"),F117_MENU_SHOT_STATE=shot_state)
-        if shot_key:env["F117_MENU_SHOT_KEY"]=shot_key
         # The final backslash exercises actual Windows restart argument quoting.
         save=str(folder/"save")+("\\" if os.name=="nt" else "/")
         command=[str(app),"--config",str(config),"--data",str(data),"--save",save,"--no-record",
@@ -120,8 +119,6 @@ def run(app, data, session, out, timeout=45):
             while "[settings-exit] child=1" not in log and time.monotonic()<deadline:
                 time.sleep(.1);log=(folder/"process.log").read_text()
             check_restart(log)
-        counts=re.findall(r"\[settings-bindings\] supported=(\d+) listed=(\d+)",log)
-        if shot_state!="keys-tab":require(counts and all(int(a)==int(b) and 80<=int(a)<=128 for a,b in counts),f"{name}: incomplete key list")
         values=ini_values(config.read_text())
         if name=="reset":
             require(all(values.get(k)==v for k,v in DEFAULTS.items()),"reset did not persist every default")
@@ -149,7 +146,7 @@ def run(app, data, session, out, timeout=45):
                     for x in range(640):
                         if not (120<=x<520 and 36<=y<364) and not (40<=x<600 and 6<=y<30):
                             require(picture.getpixel((x,y))==(0,0,0),f"{name}: menu text spills outside its panel")
-        report["cases"].append(dict(name=name,status="pass",supported_keys=int(counts[-1][0]) if counts else 0))
+        report["cases"].append(dict(name=name,status="pass"))
         (out/"report.json").write_text(json.dumps(report,indent=2))
     report.update(status="pass",seconds=time.monotonic()-started)
     (out/"report.json").write_text(json.dumps(report,indent=2))

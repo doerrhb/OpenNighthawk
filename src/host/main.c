@@ -42,6 +42,7 @@
 #include "crt.h"
 #include "colourblind.h"
 #include "controls.h"
+#include "joymap.h"
 #include "remap.h"
 #include "keyref.h"
 #include "subtitles.h"
@@ -119,13 +120,6 @@ static void replay_trace_out(cpu_t *cpu, uint16_t port, uint32_t value, int widt
 /* --present replay */
 static int g_loop_timing;                 /* F117_LOOP_TIMING */
 static uint64_t g_bt[6];                 /* F117_LOOP_TIMING: the build's steps (collect, wait for the worker, apply the picture, publish and plan, the copy, other) */
-/* F117_THREAD_PRIO=1: the loop's own threads (main, picture worker, setup, pairing, helpers, collector) at high priority, so other programs' work does not take their cores in the middle of a frame (tested under the scripted load, 18 Nov: docs/gpu-compositor.md). */
-static void prio_up(void)
-{
-    static int on = -1;
-    if (on < 0) on = getenv("F117_THREAD_PRIO") != NULL && atoi(getenv("F117_THREAD_PRIO")) != 0;
-    if (on) SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
-}
 static int co_entry(void *arg);
 static void *co_mutex_new(void) { return SDL_CreateMutex(); }
 static void co_lock(void *m) { SDL_LockMutex((SDL_Mutex *)m); }
@@ -134,7 +128,7 @@ static void *co_cond_new(void) { return SDL_CreateCondition(); }
 static void co_wait(void *c, void *m, int ms) { SDL_WaitConditionTimeout((SDL_Condition *)c, (SDL_Mutex *)m, ms); }
 static void co_broadcast(void *c) { SDL_BroadcastCondition((SDL_Condition *)c); }
 typedef struct { int (*fn)(void *); void *arg; } co_boot;
-static int co_entry(void *p) { co_boot b = *(co_boot *)p; free(p); prio_up(); return b.fn(b.arg); }
+static int co_entry(void *p) { co_boot b = *(co_boot *)p; free(p); return b.fn(b.arg); }
 static void *co_spawn(int (*fn)(void *), void *arg) { co_boot *b = (co_boot *)malloc(sizeof *b); if (!b) return NULL; b->fn = fn; b->arg = arg; return SDL_CreateThread(co_entry, "collector", b); }
 static void co_join(void *t) { SDL_WaitThread((SDL_Thread *)t, NULL); }
 static const drawlive_sync_ops g_collector_ops = { co_mutex_new, co_lock, co_unlock, co_cond_new, co_wait, co_broadcast, co_spawn, co_join };
@@ -206,6 +200,7 @@ static drawlive g_live;
 static uint64_t g_presented;          /* VGA frames shown from the replay */
 static int g_scale, g_age, g_line_width; /* optional presentation settings */
 static int g_fit_scale;               /* --presentation enhanced: --present-scale from the display's height */
+static int g_sub_normal, g_sub_top, g_shot_note_on = 1;   /* --subtitle-size normal, --subtitle-position top, --screenshot-note no */
 static int g_subtitles;                /* --subtitles: show the radio calls as text (subtitles.h) */
 static subtitles g_sub;
 static macsound *g_mac;                /* --mac-sounds DIR: the Macintosh recordings (macsound.h); NULL: none */
@@ -244,7 +239,6 @@ static unsigned long long s2_ev_from(void) { static long long v = -2; if (v == -
 static struct { SDL_Thread *th; SDL_Semaphore *go, *done; int busy, buf; const remaster_frame_copy *a, *b; int ok; double ms, end_ms, launch_ms; } g_pth;
 static int pair_thread_main(void *u)
 {
-    prio_up();
     (void)u;
     for (;;) {
         SDL_WaitSemaphore(g_pth.go);
@@ -289,7 +283,7 @@ static remaster_live *g_rlive_copy;       /* Remastered's collector for the reru
  * g_rlive_copy is the current slot's instance (main thread). g_apply_rl is the instance the calling thread's composite is for (the worker's stage B, per picture). */
 static remaster_live *g_rlive_copies[2];
 static F117_TLS remaster_live *g_apply_rl;
-static remaster_live *g_rlive;         /* F117_REMASTER_FRAME=N:FILE.ppm: Remastered's view of the running game (remaster_live.h) */
+static remaster_live *g_rlive;         /* Remastered's view of the running game (remaster_live.h) */
 static unsigned g_rlive_base = ~0u;
 static unsigned g_marker_hook = ~0u;
 
@@ -437,20 +431,6 @@ static int gpu_compose_finish_cb(const uint8_t *src, const uint8_t *tag, const u
                 if (prev) { for (size_t i = 0; i < px; i++) lag += back[i] != prev[i]; memcpy(prev, wide_out, px * 4); }
                 if (n < 3) fprintf(stderr, "[gpu-present] picture %u: texture differs from this readback in %zu pixels, from the previous readback in %zu\n", n, bad, lag);
             }
-            if (n == 1 && getenv("F117_GPU_PRESENT_DUMP")) {                /* both pictures as PPM, for a look */
-                for (int w2 = 0; w2 < 2; w2++) {
-                    char fp[1024]; snprintf(fp, sizeof fp, "%s-%s.ppm", getenv("F117_GPU_PRESENT_DUMP"), w2 ? "readback" : "texture");
-                    FILE *df = fopen(fp, "wb");
-                    if (df) { fprintf(df, "P6\n%d %d\n255\n", g_ww, g_wh); const uint32_t *q = w2 ? wide_out : back; for (size_t i = 0; i < px; i++) { fputc(q[i] >> 16 & 255, df); fputc(q[i] >> 8 & 255, df); fputc(q[i] & 255, df); } fclose(df); }
-                }
-            }
-            if (n < 4 && getenv("F117_GPU_PRESENT_TWICE")) {
-                extern int g_read_other; static uint32_t *other; static size_t ocap;
-                if (ocap < px) { free(other); other = (uint32_t *)malloc(px * 4); ocap = other ? px : 0; }
-                g_read_other = 1; const int okr = other && gpu_compose_read_target(g_gpu, other); g_read_other = 0;
-                size_t dd = 0; if (okr) for (size_t i = 0; i < px; i++) dd += other[i] != back[i];
-                fprintf(stderr, "[gpu-present] picture %u: the two copies of the same present pass differ in %zu pixels\n", n, dd);
-            }
             bad_total += (unsigned)bad;
             if (++n % 60 == 1) fprintf(stderr, "[gpu-present] %u pictures checked: the wrapped texture differs from the readback in %u pixels in all (this one %zu of %zu)\n", n, bad_total, bad, px);
         }
@@ -509,11 +489,6 @@ static int compose_skipped(void)
  * from a rerun copy is composed (the live machine's frame is written by the main thread meanwhile), else NULL. */
 static const uint8_t *remaster_apply_ex(const uint8_t *hi, const uint8_t *dac, int ww_given, int on_worker)
 {
-    static int said;
-    if (!said && g_remaster && getenv("F117_REMASTER_DEBUG")) {
-        said = 1;
-        fprintf(stderr, "[remaster] apply: rlive %p hi %p tag %p scale %d\n", (void *)g_rlive, (const void *)hi, (const void *)g_live.shown_tag, g_scale);
-    }
     if (!g_remaster || !g_rlive || !hi || !g_live.shown_tag || g_scale < 1) return hi;
     if (compose_skipped()) return on_worker ? NULL : hi;
     const size_t size = (size_t)320 * g_scale * 200 * g_scale;
@@ -528,10 +503,8 @@ static const uint8_t *remaster_apply_ex(const uint8_t *hi, const uint8_t *dac, i
     if (!g_rbuf_cap) return hi;
     /* The frame that belongs to the picture: a rerun copy's own when the picture came from one (the same moment as its mask), else the
      * live machine's last frame (a logic step's own picture). */
-    static int no_copy = -1;                              /* F117_REMASTER_NOCOPY (diagnostic): always the live frame, as before the copies */
-    if (no_copy < 0) no_copy = getenv("F117_REMASTER_NOCOPY") != NULL;
     remaster_live *const copy_inst = g_apply_rl ? g_apply_rl : g_rlive_copy;      /* the pipeline's picture-own scene instance when its stage B (or the main thread, for it) set one */
-    remaster_live *src = !no_copy && g_live.shown_copy && g_rlive_copy ? copy_inst : g_rlive;
+    remaster_live *src = g_live.shown_copy && g_rlive_copy ? copy_inst : g_rlive;
     if (on_worker && src != copy_inst) return NULL;
     if (getenv("F117_REMASTER_COPYCHECK")) {
         static unsigned calls;
@@ -550,12 +523,6 @@ static const uint8_t *remaster_apply_ex(const uint8_t *hi, const uint8_t *dac, i
     const int composed = remaster_live_compose(src, &H.m, g_scale, hi, g_live.shown_tag, dac, g_rbuf, g_rrgb, g_rmask, ww, ww ? g_wpix : NULL);
     g_wide_filled = composed && ww;
     g_wide_cockpit = g_wide_filled ? remaster_live_cockpit_shown(src) : 0;
-    {   /* R53 diagnostic (F117_WIDE_LOG): when the picture switches between the Remastered composite and the game's own, and why */
-        static int wl = -1, last = -1; if (wl < 0) wl = getenv("F117_WIDE_LOG") != NULL;
-        const int now = composed ? (ww ? 2 : 1) : 0;
-        if (wl && now != last) { fprintf(stderr, "[wide-log] clock %llu: %s (scene primitives %zu, wide %d, copy %d, compose skipped %d)\n", (unsigned long long)H.m.cpu.icount,
-            now == 2 ? "widescreen composite" : now == 1 ? "4:3 composite" : "the game's own picture", remaster_live_done_prims(src), ww, src != g_rlive, compose_skipped()); last = now; }
-    }
     if (getenv("F117_REMASTER_TIMING")) {               /* diagnostic: where a Remastered picture's milliseconds go (stderr, every 120th) */
         static double sum; static unsigned n;
         sum += (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
@@ -573,13 +540,6 @@ static const uint8_t *remaster_apply_ex(const uint8_t *hi, const uint8_t *dac, i
 /* After convert_fine has turned the fine picture's palette indices into pixels: the Remastered 3D view in true colour. */
 static void remaster_true_colour(uint32_t *pixels, size_t count)
 {
-    static int said;
-    static int calls;
-    if (getenv("F117_REMASTER_DEBUG") && ++calls % 40 == 0 && said < 6) {
-        said++;
-        size_t set = 0; for (size_t i = 0; i < count; i++) set += g_rmask ? g_rmask[i] : 0;
-        fprintf(stderr, "[overlay] true %d mask %p rgb %p count %zu mask-set %zu\n", g_rtrue, (void *)g_rmask, (void *)g_rrgb, count, set);
-    }
     if (!g_rtrue || !g_rmask || !g_rrgb) return;
     for (size_t i = 0; i < count; i++)
         if (g_rmask[i]) pixels[i] = g_rrgb[i];
@@ -689,7 +649,7 @@ static void s2_warmup(void)
         g_pth.go = SDL_CreateSemaphore(0); g_pth.done = SDL_CreateSemaphore(0);
         if (g_pth.go && g_pth.done) g_pth.th = SDL_CreateThread(pair_thread_main, "stage2-pair", NULL);
     }
-    if (!g_s2.proj_scene) g_s2.proj_scene = remaster_live_new(960, 720, ~0u, NULL);
+    if (!g_s2.proj_scene) g_s2.proj_scene = remaster_live_new(960, 720);
 }
 static void copy_begin(void *user) { (void)user; if (COLL()) remaster_live_copy_begin(COLL()); }
 static int copy_exec(void *user, machine_t *m, unsigned index)
@@ -910,6 +870,18 @@ static int g_colourblind;             /* --colourblind: the colour-blind filter 
 static struct { int button; SDL_Scancode key; int held; } g_padkeys[PAD_KEYS_MAX];
 static int g_npadkeys;
 static controls_config g_pad;         /* controller mapping (controls.h), from the INI file */
+static joymap_config g_jm;             /* joysticks, throttles, pedals and switches (joymap.h), from the INI file and options */
+/* Every connected joystick or controller, in the order they arrived; the first is "the controller" of the pad-* settings. */
+#define JOY_DEVICES 16
+static struct { SDL_JoystickID id; SDL_Joystick *joy; SDL_Gamepad *pad; char name[JM_DEVICE_NAME]; int ordinal; } g_dev[JOY_DEVICES];
+static int g_ndev;
+static uint64_t g_calib_until;         /* live port readings wait until SETUP's scripted calibration is over (machine clock) */
+static int g_setup_hide;               /* SETUP is being answered by us: its text screen is not shown */
+static uint64_t g_setup_icount;        /* when SETUP.EXE loaded */
+static int g_stick_yes;                /* SETUP was told there is a joystick (joymap.h) */
+static int g_keystick_held, g_keystick_x, g_keystick_y;   /* the held arrow and keypad keys, and the stick position they make */
+static int g_firehold[2], g_jkheld[JM_MAX_KEYS];
+static uint16_t g_vgame_ds;            /* VGAME's data segment while it runs (load segment + 1E42h), else 0 */
 static uint32_t *g_crt_buf; static size_t g_crt_cap;
 
 /* The picture as the display should get it: with --crt, the scanline filter, and with --colourblind the colour filter, applied to a copy. */
@@ -920,7 +892,7 @@ static int gpu_tex_mode(void)
     if (!g_gpu_present) return 0;
     /* The worker checker compares g_wpix before presentation, so its first
      * composite must populate that buffer as well as the GPU texture. */
-    if ((!g_crt_gpu_state && crt_any_active()) || g_colourblind || getenv("F117_PRESENT_HASH_FROM") || getenv("F117_PRESENT_SHOTS") || getenv("F117_GPU_PRESENT_READBACK") || getenv("F117_WORKER_COMPOSE_CHECK")) return 2;
+    if ((!g_crt_gpu_state && crt_any_active()) || g_colourblind || getenv("F117_PRESENT_HASH_FROM") || getenv("F117_PRESENT_SHOTS") || getenv("F117_WORKER_COMPOSE_CHECK")) return 2;
     return 1;
 }
 
@@ -980,15 +952,6 @@ static struct {
 static int g_pw_pending;               /* a job is planned and not yet released to the worker: it is released just before the present call, after the main thread has uploaded the previous picture (the composite fills buffers the upload reads) */
 /* Pipeline: the newest picture's stage A (its setup) starts as soon as its plan is filled in: it reads only its own scene and palette, not the buffers the main thread uploads from. */
 static int g_a_new;                   /* a stage A was started this iteration */
-/* F117_PIPE_EVENTS=CLOCK (diagnostic): from that machine clock, a timestamped line (host ms) for each pipeline event: the setup thread's stage A begin and end, the worker's stage B,
- * the main thread's wait for the setup and its release of the next one. Up to 300 lines. */
-static void pev(const char *what)
-{
-    static uint64_t from = ~0ull; static int init, n;
-    if (!init) { const char *e = getenv("F117_PIPE_EVENTS"); from = e ? strtoull(e, NULL, 0) : ~0ull; init = 1; }
-    if (from == ~0ull || n >= 300 || H.m.cpu.icount < from) return;
-    n++; fprintf(stderr, "[pipe] %.3f %s\n", (double)SDL_GetTicksNS() / 1e6, what);
-}
 static void pw_release_a(void)
 {
     if (g_pipe && g_pw_pending && g_pwx.nfifo > 0) {
@@ -1008,7 +971,7 @@ static void pw_release_ex(int block)
         present_worker *w = &g_pws[g_pwx.fifo[i]];
         if (w->b_released) continue;
         if (block && g_a_new && i == g_pwx.nfifo - 1) break;     /* the picture whose setup was released this iteration: its finish goes out next iteration, so the setups overlap the finishes */
-        if (block && !w->a_done && w->a_released) { pev("rel-wait-A-begin"); SDL_WaitSemaphore(g_pwx.sdone); w->a_done = 1; pev("rel-wait-A-end"); }      /* setups finish in the order they were released */
+        if (block && !w->a_done && w->a_released) { SDL_WaitSemaphore(g_pwx.sdone); w->a_done = 1; }      /* setups finish in the order they were released */
         if (w->a_done) {
             /* The flash's DAC entry cycles while the picture waits for composition. */
             if (w->late_flash_palette) {
@@ -1026,11 +989,10 @@ static void pw_release_ex(int block)
 static void pw_release(void) { pw_release_ex(0); }
 static int pw_a_applies(const present_worker *w)
 {
-    return g_gpu && g_pw_compose && g_rlive_copy && w->ww && !compose_skipped() && (w->plan.rerun_ready || w->plan.rerun_inline || w->plan.stage2) && !getenv("F117_GPU_NO_OVERLAP");
+    return g_gpu && g_pw_compose && g_rlive_copy && w->ww && !compose_skipped() && (w->plan.rerun_ready || w->plan.rerun_inline || w->plan.stage2);
 }
 static int present_setup_main(void *u)
 {
-    prio_up();
     if (g_remaster) remaster_live_warmup();
     (void)u;
     for (;;) {
@@ -1042,12 +1004,9 @@ static int present_setup_main(void *u)
         const char *late_resolve = w->late_flash_palette ? getenv("F117_STAGE2_LATE_RESOLVE") : NULL;
         if ((!w->late_flash_palette || (late_resolve && atoi(late_resolve))) && pw_a_applies(w)) {
             const Uint64 a0 = SDL_GetTicksNS();
-            pev("A-begin");
             remaster_live_set_palette_thread(w->frame.dac);
             w->a_ok = remaster_live_gpu_begin_ex(w->rl ? w->rl : g_rlive_copy, &H.m, g_scale, w->ww, w->late_flash_palette);
             remaster_live_set_palette_thread(NULL);
-            pev("A-end");
-            if (w->late_flash_palette) pev(w->a_ok ? "A-late-resolve" : "A-late-fallback");
             {   /* F117_SETUP_TIMING=1 (diagnostic): how long the setup stage takes, and how often it is over 12 ms */
                 static int on = -1; static double sum, worst; static unsigned n, over;
                 if (on < 0) on = getenv("F117_SETUP_TIMING") != NULL;
@@ -1105,7 +1064,6 @@ static void pw_wait_a(void)
 }
 static int present_worker_main(void *u)
 {
-    prio_up();
     (void)u;
     present_worker *w = &g_pws[0];
     /* Diagnostic CPU elapsed times; GPU execution overlaps these stages. */
@@ -1124,7 +1082,6 @@ static int present_worker_main(void *u)
             g_apply_rl = w->rl;
             remaster_live_set_gpu_begun(w->rl ? w->rl : g_rlive_copy, w->a_ok);
         }
-        pev("B-begin");
         const Uint64 wt0 = timing ? SDL_GetTicksNS() : 0;
         if (!g_pipe && pw_a_applies(w)) {
             /* the GPU draws the scene (it needs none of the game's own picture) while this thread makes that picture below */
@@ -1155,7 +1112,6 @@ static int present_worker_main(void *u)
                     (unsigned long long)(wt3 - wt2), (unsigned long long)(wt3 - wt0),
                     (unsigned long long)(gwait * 1e6), (unsigned long long)(gspan * 1e6), (unsigned long long)w->plan.newer);
         }
-        pev("B-end");
         SDL_SignalSemaphore(g_pwx.done);
     }
     if (timing) fclose(timing);
@@ -1176,7 +1132,6 @@ static pal_helper g_pal[PAL_HELPERS];
 
 static int pal_helper_main(void *u)
 {
-    prio_up();
     pal_helper *p = (pal_helper *)u;
     for (;;) {
         SDL_WaitSemaphore(p->go);
@@ -1204,7 +1159,6 @@ static par_helper g_ppar[PAR_HELPERS];                /* the Stage 2 pairing thr
 static int par_helper_main(void *u)
 {
     par_helper *p = (par_helper *)u;
-    prio_up();
     for (;;) {
         SDL_WaitSemaphore(p->go);
         if (p->quit) break;
@@ -1298,21 +1252,16 @@ static void on_input(void *u, const machine_input *in)
  * ([vga] clock, register, old, new), so every hardware-level effect a flight uses is named. The DAC is not logged here (the presented palettes already follow it). */
 static void vga_census(const machine_t *m, uint64_t icount)
 {
-    {   static long peek = -2; static int pv = -1;   /* F117_PEEK=LINEAR (diagnostic): the byte there, logged per VGA frame when it changes */
-        if (peek == -2) { const char *e = getenv("F117_PEEK"); peek = e ? strtol(e, NULL, 16) : -1; }
-        if (peek >= 0 && m->mem[peek & 0xFFFFF] != pv) { pv = m->mem[peek & 0xFFFFF]; fprintf(stderr, "[peek] clock %llu %05lX = %02X\n", (unsigned long long)icount, peek, pv); } }
     static int on = -1; static uint8_t last[8 + 16 + 32 + 32 + 2]; static int have; static unsigned left = 20000;
     if (on < 0) on = getenv("F117_VGA_CENSUS") != NULL;
     if (!on || !left) return;
     {   static uint8_t d0[3]; static int dh; static unsigned dn;   /* DAC colour 0Dh (the library's flash colour, MGRAPHIC 019C:125C) */
-        static uint64_t from = 1; if (from == 1) { const char *e = getenv("F117_VGA_CENSUS_FROM"); from = e ? strtoull(e, NULL, 0) : 0; }
-        {   static uint8_t all[768]; static int ah;     /* the whole DAC: how many colours changed since the last frame, from F117_VGA_CENSUS_FROM on */
+        {   static uint8_t all[768]; static int ah;     /* the whole DAC: how many colours changed since the last frame */
             static unsigned only0d;                         /* changes to colour 0Dh alone (the flash cycle) are counted, every other change is logged with its index range */
-            if (ah && icount >= from) { int nchg = 0, first = -1, lastk = -1; for (int k = 0; k < 256; k++) if (memcmp(all + 3 * k, m->dac + 3 * k, 3)) { nchg++; if (first < 0) first = k; lastk = k; }
+            if (ah) { int nchg = 0, first = -1, lastk = -1; for (int k = 0; k < 256; k++) if (memcmp(all + 3 * k, m->dac + 3 * k, 3)) { nchg++; if (first < 0) first = k; lastk = k; }
                 if (nchg == 1 && first == 0x0D) only0d++;
                 else if (nchg && dn < 20000) { dn++; fprintf(stderr, "[vga] clock %llu dac %d colours changed, %02X-%02X, first %02X: %02X%02X%02X -> %02X%02X%02X (0D-only changes before: %u)\n", (unsigned long long)icount, nchg, first, lastk, first, all[3*first], all[3*first+1], all[3*first+2], m->dac[3*first], m->dac[3*first+1], m->dac[3*first+2], only0d); only0d = 0; } }
             memcpy(all, m->dac, 768); ah = 1; }
-        if (0 && dh && memcmp(d0, m->dac + 3 * 0x0D, 3) && dn++ < 400) fprintf(stderr, "[vga] clock %llu dac 0D: %02X%02X%02X -> %02X%02X%02X\n", (unsigned long long)icount, d0[0], d0[1], d0[2], m->dac[39], m->dac[40], m->dac[41]);
         memcpy(d0, m->dac + 3 * 0x0D, 3); dh = 1; }
     uint8_t now[sizeof last];
     memcpy(now, m->seq, 8); memcpy(now + 8, m->gc, 16); memcpy(now + 24, m->crtc, 32); memcpy(now + 56, m->attr, 32); now[88] = m->misc_out; now[89] = m->pel_mask;
@@ -1417,15 +1366,6 @@ static int draw_distance_units(const char *v)
     return *v && !*end && n >= 0 && n <= (1 << 26) ? (int)n : -1;
 }
 
-static void fill_bindings(settings_state *s)
-{
-    int row=0;
-    for(int id=1;id<SDL_SCANCODE_COUNT;id++) if(pc_scancode((SDL_Scancode)id) || id==SDL_SCANCODE_PAUSE) {
-        const SDL_Scancode target=remap_apply((SDL_Scancode)id);
-        settings_set_binding(s,row++,id,SDL_GetScancodeName((SDL_Scancode)id),target,SDL_GetScancodeName(target));
-    }
-    if(getenv("F117_SETTINGS_TRACE"))fprintf(stderr,"[settings-bindings] supported=%d listed=%d\n",row,s->key_count);
-}
 
 /* The Keys tab as the remapper: the next row of the page that has a default game key, from `from` in direction dir (or from if none). */
 static int keyref_step(int page, int from, int dir)
@@ -1489,6 +1429,413 @@ static void key_event(SDL_Scancode s, int down)
     if (!code) return;
     if (code & 0x100) machine_key_byte(&H.m, 0xE0);
     machine_key_byte(&H.m, (uint8_t)((code & 0x7F) | (down ? 0 : 0x80)));
+}
+
+/* ---- joysticks, throttles, pedals and switches (joymap.h) ---------------- */
+
+static void dev_number(void)
+{
+    for (int i = 0; i < g_ndev; i++) {
+        g_dev[i].ordinal = 1;
+        for (int j = 0; j < i; j++) if (!strcmp(g_dev[j].name, g_dev[i].name)) g_dev[i].ordinal++;
+    }
+}
+
+static void dev_open(SDL_JoystickID id)
+{
+    for (int i = 0; i < g_ndev; i++) if (g_dev[i].id == id) return;
+    if (g_ndev == JOY_DEVICES) return;
+    SDL_Joystick *j = SDL_OpenJoystick(id);
+    if (!j) return;
+    g_dev[g_ndev].id = id;
+    g_dev[g_ndev].joy = j;
+    g_dev[g_ndev].pad = SDL_IsGamepad(id) ? SDL_OpenGamepad(id) : NULL;
+    const char *name = SDL_GetJoystickName(j);
+    snprintf(g_dev[g_ndev].name, sizeof g_dev[g_ndev].name, "%s", name && *name ? name : "Joystick");
+    for (char *c = g_dev[g_ndev].name; *c; c++) if (*c == '|' || *c == '/' || *c == '\n' || *c == '\r') *c = ' ';   /* the INI's separators */
+    g_ndev++;
+    dev_number();
+    fprintf(stderr, "[joystick] connected: %s (%d axes, %d buttons, %d hats)\n", g_dev[g_ndev - 1].name,
+            SDL_GetNumJoystickAxes(j), SDL_GetNumJoystickButtons(j), SDL_GetNumJoystickHats(j));
+}
+
+static void dev_close(SDL_JoystickID id)
+{
+    for (int i = 0; i < g_ndev; i++) {
+        if (g_dev[i].id != id) continue;
+        fprintf(stderr, "[joystick] disconnected: %s\n", g_dev[i].name);
+        if (g_dev[i].pad) SDL_CloseGamepad(g_dev[i].pad);
+        SDL_CloseJoystick(g_dev[i].joy);
+        memmove(&g_dev[i], &g_dev[i + 1], (size_t)(g_ndev - i - 1) * sizeof g_dev[0]);
+        g_ndev--;
+        dev_number();
+        return;
+    }
+}
+
+static int dev_index(SDL_JoystickID id)
+{
+    for (int i = 0; i < g_ndev; i++) if (g_dev[i].id == id) return i;
+    return -1;
+}
+
+/* the device a control names: the first connected one when it names none */
+static int dev_find(const jm_source *s)
+{
+    if (!s->device[0]) return g_ndev ? 0 : -1;
+    for (int i = 0; i < g_ndev; i++) if (g_dev[i].ordinal == s->ordinal && !strcmp(g_dev[i].name, s->device)) return i;
+    return -1;
+}
+
+/* A control's raw reading (axis -32768..32767, button 0/1, hat bits); *present is 0 when its device is not connected. */
+static int src_raw(const jm_source *s, int *present)
+{
+    const int d = dev_find(s);
+    *present = d >= 0;
+    if (d < 0) return 0;
+    switch (s->kind) {
+    case JM_AXIS: case JM_HALF: return SDL_GetJoystickAxis(g_dev[d].joy, s->index);
+    case JM_BUTTON: return SDL_GetJoystickButton(g_dev[d].joy, s->index);
+    case JM_HAT: return SDL_GetJoystickHat(g_dev[d].joy, s->index);
+    default: *present = 0; return 0;
+    }
+}
+
+/* The game's key pulses for the throttle and switches: one at a time, held 60 ms, with Shift for + and _. */
+static struct { SDL_Scancode sc; int shift; uint64_t release_ns, free_ns; int down; } g_pulse;
+static int hotas_log(void) { static int on = -1; if (on < 0) on = getenv("F117_HOTAS_LOG") != NULL; return on; }
+
+static int pulse_busy(uint64_t now) { return g_pulse.down || now < g_pulse.free_ns; }
+static void pulse_start(int ch, uint64_t now)
+{
+    SDL_Scancode sc = SDL_SCANCODE_UNKNOWN;
+    int shift = 0;
+    switch (ch) {
+    case '=': sc = SDL_SCANCODE_EQUALS; break;
+    case '+': sc = SDL_SCANCODE_EQUALS; shift = 1; break;
+    case '-': sc = SDL_SCANCODE_MINUS; break;
+    case '_': sc = SDL_SCANCODE_MINUS; shift = 1; break;
+    case '6': sc = SDL_SCANCODE_6; break;
+    case '9': sc = SDL_SCANCODE_9; break;
+    case '0': sc = SDL_SCANCODE_0; break;
+    default: return;
+    }
+    if (shift) key_event(SDL_SCANCODE_LSHIFT, 1);
+    key_event(sc, 1);
+    g_pulse.sc = sc; g_pulse.shift = shift; g_pulse.down = 1;
+    g_pulse.release_ns = now + 60000000ull;
+    if (hotas_log()) fprintf(stderr, "[hotas] clock=%llu key %c\n", (unsigned long long)H.m.cpu.icount, ch);
+}
+static void pulse_tick(uint64_t now)
+{
+    if (!g_pulse.down || now < g_pulse.release_ns) return;
+    key_event(g_pulse.sc, 0);
+    if (g_pulse.shift) key_event(SDL_SCANCODE_LSHIFT, 0);
+    g_pulse.down = 0;
+    g_pulse.free_ns = now + 40000000ull;
+}
+
+/* F117_VJOY="name:axes:buttons:hats;..." (diagnostic, tests): virtual joysticks, attached before the game starts.
+ * F117_VJOY_SCRIPT="clock:device:a|b|h:index:value,..." (clocks ascending; the machine clock plus the time spent
+ * paused, in clocks): from that clock, an axis (-32768 to
+ * 32767), a button (0 or 1) or a hat (SDL_HAT_* bits) of the numbered virtual joystick (from 0) takes that value;
+ * kind c disconnects (0) or reconnects (1) the device; kind k presses (1) or releases (0) the key with SDL scancode
+ * index, as an SDL key event (device ignored).
+ * F117_JOY_IN_REPLAY=1: the stick feed, keys and switches also run while a replay plays (the replay's own inputs stay). */
+static SDL_Joystick *g_vjoy[8];
+static SDL_VirtualJoystickDesc g_vjoy_desc[8];
+static int g_nvjoy;
+typedef struct { uint64_t clock; int dev; char kind; int index, value; } vjoy_event;
+static vjoy_event g_vscript[256];
+static int g_nvscript, g_vscript_at;
+static int vjoy_setup(void)
+{
+    const char *spec = getenv("F117_VJOY");
+    if (!spec) return 0;
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   /* a hidden test window never has focus */
+    static char buf[8192];
+    snprintf(buf, sizeof buf, "%s", spec);
+    for (char *item = strtok(buf, ";"); item && g_nvjoy < 8; item = strtok(NULL, ";")) {
+        char name[64] = "Virtual";
+        int axes = 4, buttons = 8, hats = 1;
+        if (sscanf(item, "%63[^:]:%d:%d:%d", name, &axes, &buttons, &hats) < 1) continue;
+        SDL_VirtualJoystickDesc d;
+        SDL_INIT_INTERFACE(&d);
+        d.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;
+        d.naxes = (Uint16)axes; d.nbuttons = (Uint16)buttons; d.nhats = (Uint16)hats;
+        d.name = SDL_strdup(name);
+        const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+        if (!id) { fprintf(stderr, "F117_VJOY: %s\n", SDL_GetError()); continue; }
+        g_vjoy_desc[g_nvjoy] = d;
+        g_vjoy[g_nvjoy++] = SDL_OpenJoystick(id);
+    }
+    const char *script = getenv("F117_VJOY_SCRIPT");
+    if (script) {
+        snprintf(buf, sizeof buf, "%s", script);
+        for (char *item = strtok(buf, ","); item && g_nvscript < 256; item = strtok(NULL, ",")) {
+            unsigned long long clock; int dev, index, value; char kind;
+            if (sscanf(item, "%llu:%d:%c:%d:%d", &clock, &dev, &kind, &index, &value) == 5) {
+                g_vscript[g_nvscript].clock = clock; g_vscript[g_nvscript].dev = dev; g_vscript[g_nvscript].kind = kind;
+                g_vscript[g_nvscript].index = index; g_vscript[g_nvscript].value = value; g_nvscript++;
+            }
+        }
+    }
+    return g_nvjoy;
+}
+static void vjoy_run(uint64_t clock)
+{
+    while (g_vscript_at < g_nvscript && g_vscript[g_vscript_at].clock <= clock) {
+        const int at = g_vscript_at++;
+        const vjoy_event *e = &g_vscript[at];
+        if (hotas_log()) fprintf(stderr, "[vjoy] clock=%llu %d %c %d = %d\n", (unsigned long long)clock, e->dev, e->kind, e->index, e->value);
+        if (e->kind == 'k') {                  /* as the keyboard would send it, so the menu sees it too */
+            SDL_Event kev;
+            SDL_zero(kev);
+            kev.type = e->value ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+            kev.key.scancode = (SDL_Scancode)e->index;
+            kev.key.key = SDL_GetKeyFromScancode(kev.key.scancode, SDL_KMOD_NONE, false);
+            kev.key.down = e->value != 0;
+            SDL_PushEvent(&kev);
+            continue;
+        }
+        if (e->dev < 0 || e->dev >= g_nvjoy) continue;
+        if (e->kind == 'c') {
+            if (!e->value && g_vjoy[e->dev]) {
+                const SDL_JoystickID id = SDL_GetJoystickID(g_vjoy[e->dev]);
+                SDL_CloseJoystick(g_vjoy[e->dev]); g_vjoy[e->dev] = NULL;
+                SDL_DetachVirtualJoystick(id);
+            } else if (e->value && !g_vjoy[e->dev]) {
+                const SDL_JoystickID id = SDL_AttachVirtualJoystick(&g_vjoy_desc[e->dev]);
+                if (id) g_vjoy[e->dev] = SDL_OpenJoystick(id);
+            }
+            continue;
+        }
+        if (!g_vjoy[e->dev]) continue;
+        if (e->kind == 'a') SDL_SetJoystickVirtualAxis(g_vjoy[e->dev], e->index, (Sint16)e->value);
+        else if (e->kind == 'b') SDL_SetJoystickVirtualButton(g_vjoy[e->dev], e->index, e->value != 0);
+        else if (e->kind == 'h') SDL_SetJoystickVirtualHat(g_vjoy[e->dev], e->index, (Uint8)e->value);
+        SDL_UpdateJoysticks();
+    }
+}
+
+static uint8_t vgame_peek8(uint16_t off) { return H.m.mem[(((uint32_t)g_vgame_ds << 4) + off) & 0xFFFFF]; }
+static uint16_t vgame_peek16(uint16_t off) { return (uint16_t)(vgame_peek8(off) | vgame_peek8((uint16_t)(off + 1)) << 8); }
+
+/* The throttle lever and the switches, followed by the game's own keys while VGAME flies (joymap.h). A lever or switch
+ * that moves makes its setting pending; the key is pressed, the game's state read again, until they agree or a few
+ * seconds pass (the gear does not move on the ground). Nothing happens while nothing moves, so the keyboard's
+ * throttle and switch keys keep working. */
+static struct { int level, pending, last_key, last_value, unchanged; uint64_t next_ns, give_up_ns; } g_thr = { -1, 0, 0, 0, 0, 0, 0 };
+static struct { int pressed, known, pending; uint64_t next_ns, give_up_ns; } g_swst[JM_MAX_SWITCHES];
+static int g_hotas_flight;                 /* VGAME's DS the state above belongs to */
+
+static void hotas_tick(uint64_t now, int active)
+{
+    pulse_tick(now);
+    if (!g_vgame_ds) { g_hotas_flight = 0; return; }
+    const int fresh = g_hotas_flight != g_vgame_ds;
+    if (fresh) {                           /* a new flight: take the controls' positions as they are, press nothing */
+        g_hotas_flight = g_vgame_ds;
+        g_thr.level = -1; g_thr.pending = 0;
+        for (int j = 0; j < JM_MAX_SWITCHES; j++) g_swst[j].known = 0, g_swst[j].pending = 0;
+    }
+    if (g_jm.throttle.kind == JM_AXIS) {
+        int present;
+        const int raw = src_raw(&g_jm.throttle, &present);
+        if (present) {
+            const int level = jm_throttle_level(jm_axis(&g_jm.throttle, raw), g_thr.level);
+            if (g_thr.level >= 0 && level != g_thr.level) { g_thr.pending = 1; g_thr.last_key = 0; g_thr.unchanged = 0; g_thr.give_up_ns = now + 3000000000ull; }
+            if (hotas_log() && level != g_thr.level) fprintf(stderr, "[hotas] clock=%llu throttle lever %d\n", (unsigned long long)H.m.cpu.icount, level);
+            g_thr.level = level;
+        }
+    }
+    for (int j = 0; j < g_jm.nswitches; j++) {
+        int present;
+        const int raw = src_raw(&g_jm.switches[j].src, &present);
+        if (!present) continue;
+        const int on = jm_pressed(&g_jm.switches[j].src, raw, g_swst[j].pressed);
+        if (g_swst[j].known && on != g_swst[j].pressed) { g_swst[j].pending = 1; g_swst[j].give_up_ns = now + 10000000000ull; }
+        if (hotas_log() && (!g_swst[j].known || on != g_swst[j].pressed))
+            fprintf(stderr, "[hotas] clock=%llu %s switch %s\n", (unsigned long long)H.m.cpu.icount, jm_switch_name(g_jm.switches[j].what), on ? "on" : "off");
+        g_swst[j].pressed = on; g_swst[j].known = 1;
+    }
+    if (!active || pulse_busy(now)) return;
+    if (g_thr.pending && now >= g_thr.next_ns) {
+        const int current = vgame_peek16(0x2E0A);          /* the throttle, 0..100 (VGAME 1F2D) */
+        const int key = jm_throttle_key(current, g_thr.level);
+        if (g_thr.last_key) g_thr.unchanged = current == g_thr.last_value ? g_thr.unchanged + 1 : 0;
+        if (!key || now > g_thr.give_up_ns || jm_throttle_stuck(key, g_thr.last_key, g_thr.unchanged)) { g_thr.pending = 0; if (hotas_log()) fprintf(stderr, "[hotas] clock=%llu throttle settled game=%d lever=%d%s\n", (unsigned long long)H.m.cpu.icount, current, g_thr.level, key ? " (gave up)" : ""); }
+        else { pulse_start(key, now); g_thr.last_key = key; g_thr.last_value = current; g_thr.next_ns = now + 150000000ull; return; }
+    }
+    for (int j = 0; j < g_jm.nswitches; j++) {
+        if (!g_swst[j].pending || now < g_swst[j].next_ns) continue;
+        const int what = g_jm.switches[j].what;
+        const int state = jm_switch_state(what, vgame_peek8(0xA098), vgame_peek8(0x9B34));
+        if (state == g_swst[j].pressed || now > g_swst[j].give_up_ns) {
+            g_swst[j].pending = 0;
+            if (hotas_log()) fprintf(stderr, "[hotas] clock=%llu %s settled game=%d switch=%d%s\n", (unsigned long long)H.m.cpu.icount, jm_switch_name(what), state, g_swst[j].pressed, state == g_swst[j].pressed ? "" : " (gave up)");
+            continue;
+        }
+        pulse_start(jm_switch_key(what), now);
+        g_swst[j].next_ns = now + 400000000ull;
+        return;
+    }
+}
+
+/* ---- press-to-bind: the Controls page and the Keys tab (settings.h SBIND_*, joymap.h jm_capture) ---- */
+static jm_snapshot g_bind_base[JOY_DEVICES];
+static SDL_JoystickID g_bind_ids[JOY_DEVICES];
+static int g_bind_nbase = -1;              /* devices in the baseline; -1: none taken */
+static jm_source g_bind_src;               /* SBIND_KEY: the control waiting for its key */
+
+static void bind_snapshot(int d, jm_snapshot *snap)
+{
+    SDL_Joystick *j = g_dev[d].joy;
+    memset(snap, 0, sizeof *snap);
+    const int na = SDL_GetNumJoystickAxes(j), nb = SDL_GetNumJoystickButtons(j), nh = SDL_GetNumJoystickHats(j);
+    snap->naxes = na < 0 ? 0 : na > JM_SNAP_AXES ? JM_SNAP_AXES : na;
+    snap->nbuttons = nb < 0 ? 0 : nb > JM_SNAP_BUTTONS ? JM_SNAP_BUTTONS : nb;
+    snap->nhats = nh < 0 ? 0 : nh > JM_SNAP_HATS ? JM_SNAP_HATS : nh;
+    for (int i = 0; i < snap->naxes; i++) snap->axis[i] = SDL_GetJoystickAxis(j, i);
+    for (int i = 0; i < snap->nbuttons; i++) snap->button[i] = SDL_GetJoystickButton(j, i) ? 1 : 0;
+    for (int i = 0; i < snap->nhats; i++) snap->hat[i] = SDL_GetJoystickHat(j, i);
+}
+
+/* While active, the control the player moves on any device (a first-device gamepad skipped when skip_pad0: its buttons
+ * already arrive as events), with its device named; 0 while nothing has moved. The first call takes the baseline, and a
+ * device connected or removed takes it again. */
+static int bind_detect(int active, int mode, int skip_pad0, jm_source *out)
+{
+    if (!active) { g_bind_nbase = -1; return 0; }
+    int same = g_bind_nbase == g_ndev;
+    for (int d = 0; same && d < g_ndev; d++) same = g_bind_ids[d] == g_dev[d].id;
+    if (!same) {
+        for (int d = 0; d < g_ndev; d++) { bind_snapshot(d, &g_bind_base[d]); g_bind_ids[d] = g_dev[d].id; }
+        g_bind_nbase = g_ndev;
+        return 0;
+    }
+    for (int d = 0; d < g_ndev; d++) {
+        if (skip_pad0 && d == 0 && g_dev[0].pad) continue;
+        jm_snapshot now;
+        bind_snapshot(d, &now);
+        jm_source src;
+        memset(&src, 0, sizeof src);
+        if (!jm_capture(&g_bind_base[d], &now, mode, &src)) continue;
+        snprintf(src.device, sizeof src.device, "%s", g_dev[d].name);
+        src.ordinal = g_dev[d].ordinal;
+        *out = src;
+        g_bind_nbase = -1;
+        return 1;
+    }
+    return 0;
+}
+
+/* One f117a.ini key written now (NULL removes it), as the controller keys are. */
+static void joy_save(const char *settings_path, const char *key, const char *value)
+{
+    if (!settings_path[0]) return;
+    char *text = config_read_file(settings_path);
+    char *out = config_set(text ? text : "", key, value && value[0] ? value : NULL);
+    FILE *f = out ? fopen(settings_path, "wb") : NULL;
+    if (f) { fputs(out, f); fclose(f); }
+    free(text);
+    free(out);
+}
+
+static void joy_save_lists(const char *settings_path)
+{
+    char list[JM_MAX_KEYS * (JM_DEVICE_NAME + JM_KEYNAME + 16)];
+    joymap_format_keys(&g_jm, list, sizeof list);
+    joy_save(settings_path, "joy-keys", list);
+    joymap_format_switches(&g_jm, list, sizeof list);
+    joy_save(settings_path, "joy-switches", list);
+}
+
+/* The switches' positions are taken again (nothing pressed) after the list changes. */
+static void switches_forget(void) { for (int j = 0; j < JM_MAX_SWITCHES; j++) g_swst[j].known = 0, g_swst[j].pending = 0; }
+
+/* What the Controls page's bind rows hold. */
+static void bind_texts(settings_state *set)
+{
+    char t[96];
+    const jm_source *one[5] = { &g_jm.stick_x, &g_jm.stick_y, &g_jm.throttle, &g_jm.fire1, &g_jm.fire2 };
+    static const char *const unset[5] = { "(gamepad left stick)", "(gamepad left stick)", "", "(Fire 1 button)", "(Fire 2 button)" };   /* defaults in brackets: not blue */
+    for (int k = 0; k < 5; k++) {
+        if (one[k]->kind == JM_NONE) snprintf(t, sizeof t, "%s", unset[k]);
+        else jm_source_describe(one[k], t, sizeof t);
+        settings_set_bind_text(set, SBIND_STICK_X + k, t);
+    }
+    for (int what = 0; what < JM_SWITCH_KINDS; what++) {
+        t[0] = 0;
+        for (int j = 0; j < g_jm.nswitches; j++) {
+            if (g_jm.switches[j].what != what) continue;
+            char one_text[96];
+            jm_source_describe(&g_jm.switches[j].src, one_text, sizeof one_text);
+            const size_t used = strlen(t);
+            snprintf(t + used, sizeof t - used, "%s%s", used ? ", " : "", one_text);
+        }
+        settings_set_bind_text(set, SBIND_GEAR + what, t);
+    }
+    if (g_jm.nkeys) snprintf(t, sizeof t, "%d control%s", g_jm.nkeys, g_jm.nkeys == 1 ? "" : "s"); else t[0] = 0;
+    settings_set_bind_text(set, SBIND_KEY, t);
+}
+
+/* A control the Controls page captured: used now and saved now. */
+static void bind_apply(settings_state *set, const char *settings_path, int code, const jm_source *src)
+{
+    char text[128], desc[96];
+    jm_source_format(src, text, sizeof text);
+    jm_source_describe(src, desc, sizeof desc);
+    static const char *const key[5] = { "joy-stick-x", "joy-stick-y", "joy-throttle", "joy-fire1", "joy-fire2" };
+    jm_source *one[5] = { &g_jm.stick_x, &g_jm.stick_y, &g_jm.throttle, &g_jm.fire1, &g_jm.fire2 };
+    if (code >= SBIND_STICK_X && code <= SBIND_FIRE2) {
+        *one[code] = *src;
+        joy_save(settings_path, key[code], text);
+        if (code == SBIND_THROTTLE) g_thr.level = -1, g_thr.pending = 0;   /* the new lever's position is taken as it is */
+    } else if (code >= SBIND_GEAR && code <= SBIND_BRAKES) {
+        if (!joymap_set_switch(&g_jm, src, code - SBIND_GEAR)) { snprintf(set->note, sizeof set->note, "Too many switches"); goto done; }
+        switches_forget();
+        joy_save_lists(settings_path);
+    } else if (code == SBIND_KEY) {                         /* the key comes next */
+        g_bind_src = *src;
+        set->bind_stage = 2;
+        snprintf(set->note, sizeof set->note, "%.60s", desc);
+        return;
+    }
+    snprintf(set->note, sizeof set->note, "%.60s", desc);
+done:
+    set->bind_target = 0;
+    set->bind_stage = 0;
+}
+
+/* Clear joystick bindings: the controls above go back to their defaults, now and in the file. */
+static void bind_clear(settings_state *set, const char *settings_path)
+{
+    for (int j = 0; j < g_jm.nkeys; j++)                     /* a key held through it is let go */
+        if (g_jkheld[j]) { const SDL_Scancode sc = SDL_GetScancodeFromName(g_jm.keys[j].key); if (sc != SDL_SCANCODE_UNKNOWN) key_event(sc, 0); g_jkheld[j] = 0; }
+    jm_source none;
+    memset(&none, 0, sizeof none);
+    g_jm.stick_x = g_jm.stick_y = g_jm.throttle = g_jm.fire1 = g_jm.fire2 = none;
+    g_jm.nkeys = 0;
+    g_jm.nswitches = 0;
+    switches_forget();
+    g_thr.level = -1; g_thr.pending = 0;
+    static const char *const keys[] = { "joy-stick-x", "joy-stick-y", "joy-throttle", "joy-fire1", "joy-fire2", "joy-keys", "joy-switches" };
+    for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++) joy_save(settings_path, keys[k], NULL);
+    snprintf(set->note, sizeof set->note, "Joystick bindings cleared");
+}
+
+/* Each frame: the Controls page's waiting row. */
+static void bind_frame(settings_state *set, const char *settings_path)
+{
+    if (!set->open) return;
+    bind_texts(set);
+    if (set->clear_joy) { set->clear_joy = 0; bind_clear(set, settings_path); }
+    const int code = set->bind_target - 1;
+    const int waiting = set->bind_target && set->bind_stage == 1;
+    if (waiting && !g_ndev) snprintf(set->note, sizeof set->note, "No controller is connected");
+    jm_source src;
+    if (bind_detect(waiting, code <= SBIND_THROTTLE ? JM_CAPTURE_AXIS : JM_CAPTURE_PRESS, 0, &src)) bind_apply(set, settings_path, code, &src);
 }
 
 /* ---- the picture ---------------------------------------------------------- */
@@ -1720,13 +2067,15 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
 {
     recomp_module_load(user, m, name, file, len, kind, load_seg, reloc);
     if(getenv("F117_SETTINGS_TRACE") && (kind!=MODLOAD_OVERLAY))
-        fprintf(stderr,"[settings-module] child=%d %s clock=%llu\n",g_settings_child,name,(unsigned long long)m->cpu.icount);
+        fprintf(stderr,"[settings-module] child=%d %s clock=%llu seg=%04X\n",g_settings_child,name,(unsigned long long)m->cpu.icount,(unsigned)load_seg);
     if (kind != MODLOAD_OVERLAY) {
         m->exec_hook_n = 0;
         g_speed_hook = ~0u;
         g_rlive_base = ~0u;
         g_marker_hook = ~0u;
         g_hook_flight = !SDL_strcasecmp(name, "VGAME.EXE");
+        g_vgame_ds = g_hook_flight ? (uint16_t)(load_seg + 0x1E42) : 0;     /* VGAME's DGROUP (tools/landing_pilot.py) */
+        g_setup_hide = 0;
         g_vgame_start_hold = g_hook_flight;
         g_vgame_start_icount = m->cpu.icount;
         if (g_mac || g_side || g_subtitles) {                                  /* each program's sound stub: a far jump slot the driver patches */
@@ -1742,16 +2091,10 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
                 }
         }
         if (!SDL_strcasecmp(name, "VGAME.EXE")) {
-            const char *spec = getenv("F117_REMASTER_FRAME");       /* N:FILE.ppm: write the Nth frame's geometry as a picture */
             if (g_remaster && !g_rlive) {
-                g_rlive = remaster_live_new(960, 720, ~0u, NULL);
+                g_rlive = remaster_live_new(960, 720);
                 if (!g_gpu) gpu_compose_start();
                 if (g_scale >= 1) { const int ww = wide_width(); if (ww) wide_prepare(ww); }
-            }
-            if (spec && !g_rlive) {
-                const unsigned frame = (unsigned)strtoul(spec, NULL, 10);
-                const char *colon = strchr(spec, ':');
-                g_rlive = remaster_live_new(960, 720, frame, colon ? colon + 1 : NULL);
             }
             if (g_rlive) g_rlive_base = remaster_live_arm(g_rlive, m, load_seg);
             g_marker_hook = ~0u;
@@ -1764,21 +2107,42 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
             }
             static const rerun_collector coll = { copy_begin, copy_exec, NULL, NULL, copy_native, copy_placement_return, copy_native_batch, copy_native_commit, copy_overlay_dot, copy_overlay_rect, copy_overlay_line, copy_native_commit_range, copy_far_air_dot };
             if (g_rlive && !g_rlive_copy) {                 /* the copies' collector: the same watched entries (the snapshot keeps the table) */
-                g_rlive_copy = remaster_live_new(960, 720, ~0u, NULL);
-                if (getenv("F117_STAGE2")) g_s2.scene = remaster_live_new(960, 720, ~0u, NULL);   /* Stage 2: the sliced scene copies' own instance (not deferred: its done frame is cloned at once) */
+                g_rlive_copy = remaster_live_new(960, 720);
+                if (getenv("F117_STAGE2")) g_s2.scene = remaster_live_new(960, 720);   /* Stage 2: the sliced scene copies' own instance (not deferred: its done frame is cloned at once) */
                 g_rlive_copies[0] = g_rlive_copy;
-                if (g_rlive_copy && getenv("F117_PIPELINE") && !getenv("F117_NO_SLOT_SCENES")) g_rlive_copies[1] = remaster_live_new(960, 720, ~0u, NULL);   /* the other pipeline slot's instance */
+                if (g_rlive_copy && getenv("F117_PIPELINE")) g_rlive_copies[1] = remaster_live_new(960, 720);   /* the other pipeline slot's instance */
                 /* worker mode: the copy stages its frame and the loop commits it (this object exists only once the game is loaded, after the worker thread was made) */
-                if (g_rlive_copy && g_pwx.thread && !getenv("F117_BLEND_CHECK") && !getenv("F117_NO_DEFERRED_COPY"))
+                if (g_rlive_copy && g_pwx.thread && !getenv("F117_BLEND_CHECK"))
                     for (int k = 0; k < 2; k++) if (g_rlive_copies[k]) remaster_live_set_deferred(g_rlive_copies[k], 1);
             }
             if (g_rlive_copy) rerun_set_collector(&coll);
         }
     }
     if (kind != MODLOAD_OVERLAY && g_setup_sound && !SDL_strcasecmp(name, "SETUP.EXE")) {
-        if(getenv("F117_SETTINGS_TRACE"))fprintf(stderr,"[settings-autoanswer] child=%d N %c\n",g_settings_child,g_setup_sound);
-        setup_key(m, m->cpu.icount + 200000, 'N');
-        setup_key(m, m->cpu.icount + 2000000, g_setup_sound);
+        /* The joystick question: yes when one is wanted (joystick = yes, or auto with a controller connected). SETUP
+         * then asks for its calibration, typed here as port readings (joymap.h jm_calibration): the centre and the
+         * corner SETUP measures are exactly the port values a live stick gives at those positions. */
+        const int stick = g_jm.joystick == 1 || (g_jm.joystick == 2 && g_ndev > 0);
+        if(getenv("F117_SETTINGS_TRACE"))fprintf(stderr,"[settings-autoanswer] child=%d %c %c\n",g_settings_child,stick ? 'Y' : 'N',g_setup_sound);
+        g_setup_hide = 1;
+        g_stick_yes = stick;
+        g_setup_icount = m->cpu.icount;
+        setup_key(m, m->cpu.icount + 200000, stick ? 'Y' : 'N');
+        if (!stick) setup_key(m, m->cpu.icount + 2000000, g_setup_sound);
+        else {
+            const double ips = m->ips ? (double)m->ips : 60000000.0;
+            jm_calibration_step st[16];
+            const int n = jm_calibration(st, 16);
+            for (int i = 0; i < n; i++) {
+                const uint64_t at = m->cpu.icount + (uint64_t)(st[i].at * ips);
+                if (st[i].x < 0) { setup_key(m, at, g_setup_sound); g_calib_until = at; continue; }
+                machine_input in = { 0 };
+                in.at = at; in.type = INPUT_JOY; in.present = 1;
+                in.axis[0] = (uint16_t)st[i].x; in.axis[1] = (uint16_t)st[i].y; in.axis[2] = in.axis[3] = 0x100;
+                in.buttons = (uint16_t)st[i].buttons;
+                machine_input_at(m, &in);
+            }
+        }
     }
 }
 
@@ -1814,25 +2178,61 @@ static void fill_flight_list(settings_state *st, const char *save_dir)
     SDL_free(names);
 }
 
-/* The subtitle line over the picture, in the font doubled, on a dark band across the lower part of the frame. */
-static void draw_subtitle(uint32_t *px, const char *line)
+/* A message over the picture on a dark band, in the 8x16 font: doubled when it fits the 640-wide frame, else at its own size,
+ * word-wrapped onto up to three lines so nothing is cut off. bottom_anchor: the band's bottom edge is at y (it grows upward,
+ * for subtitles); otherwise its top edge is at y (it grows downward, for notes). The two live in different places so they never overlap. */
+static void draw_banner(uint32_t *px, const char *text, int y, int bottom_anchor, int want_big)
 {
-    const int len = (int)strlen(line), w = len * 16, x0 = (640 - w) / 2, y0 = 336, pad = 8;
-    for (int y = y0 - pad; y < y0 + 32 + pad; y++)
-        for (int x = x0 - 2 * pad; x < x0 + w + 2 * pad; x++)
-            if (x >= 0 && x < 640 && y >= 0 && y < 400) px[y * 640 + x] = 0xC0000000u;
-    for (int i = 0; i < len; i++) {
-        const unsigned char ch = (unsigned char)line[i];
-        for (int r = 0; r < 16; r++)
-            for (int c = 0; c < 8; c++)
-                if (FONT8X16[ch][r] & (0x80 >> c))
-                    for (int dy = 0; dy < 2; dy++)
-                        for (int dx = 0; dx < 2; dx++) {
-                            const int x = x0 + i * 16 + c * 2 + dx, y = y0 + r * 2 + dy;
-                            if (x >= 0 && x < 640 && y >= 0 && y < 400) px[y * 640 + x] = 0xFFFFFFFFu;
-                        }
+    enum { MAXW = 600, MAXLINES = 3 };
+    const int len = (int)strlen(text);
+    const int big = want_big && len * 16 <= MAXW;
+    const int sc = big ? 2 : 1, cw = 8 * sc, ch = 16 * sc, per = MAXW / cw;
+    char lines[MAXLINES][128];
+    int starts[MAXLINES], lens[MAXLINES], n = 0, pos = 0;
+    while (pos < len && n < MAXLINES) {
+        while (text[pos] == ' ') pos++;
+        if (pos >= len) break;
+        int end = pos + per;
+        if (end >= len) end = len;
+        else { int k = end; while (k > pos && text[k] != ' ') k--; if (k > pos) end = k; }
+        int l = end - pos; if (l > 127) l = 127;
+        memcpy(lines[n], text + pos, (size_t)l); lines[n][l] = 0;
+        starts[n] = pos; lens[n] = l; n++;
+        pos = end;
+    }
+    if (n == 0) return;
+    if (pos < len && n == MAXLINES) { /* still more: end the last line with dots instead of dropping it silently */
+        int l = lens[n - 1]; if (l > per) l = per;
+        if (l > 3) { lines[n - 1][l - 3] = '.'; lines[n - 1][l - 2] = '.'; lines[n - 1][l - 1] = '.'; lines[n - 1][l] = 0; lens[n - 1] = l; }
+    }
+    (void)starts;
+    const int pad = 6, bh = n * ch + 2 * pad;
+    const int top = bottom_anchor ? y - bh : y;
+    int widest = 0;
+    for (int i = 0; i < n; i++) if (lens[i] > widest) widest = lens[i];
+    const int bw = widest * cw + 4 * pad, bx = (640 - bw) / 2;
+    for (int yy = top; yy < top + bh; yy++)
+        for (int xx = bx; xx < bx + bw; xx++)
+            if (xx >= 0 && xx < 640 && yy >= 0 && yy < 400) px[yy * 640 + xx] = 0xC0000000u;
+    for (int i = 0; i < n; i++) {
+        const int w = lens[i] * cw, x0 = (640 - w) / 2, y0 = top + pad + i * ch;
+        for (int j = 0; j < lens[i]; j++) {
+            const unsigned char c0 = (unsigned char)lines[i][j];
+            for (int r = 0; r < 16; r++)
+                for (int c = 0; c < 8; c++)
+                    if (FONT8X16[c0][r] & (0x80 >> c))
+                        for (int dy = 0; dy < sc; dy++)
+                            for (int dx = 0; dx < sc; dx++) {
+                                const int xx = x0 + j * cw + c * sc + dx, yy = y0 + r * sc + dy;
+                                if (xx >= 0 && xx < 640 && yy >= 0 && yy < 400) px[yy * 640 + xx] = 0xFFFFFFFFu;
+                            }
+        }
     }
 }
+/* The subtitle line over the picture: large when it fits, wrapped and smaller when not, above the lower edge. */
+static void draw_subtitle(uint32_t *px, const char *line) { if (g_sub_top) draw_banner(px, line, 8, 0, !g_sub_normal); else draw_banner(px, line, 368, 1, !g_sub_normal); }
+/* A short note (screenshot saved, ...): small, at the top of the picture, clear of the subtitles. */
+static void draw_note(uint32_t *px, const char *line) { if (g_sub_top) draw_banner(px, line, 368, 1, 0); else draw_banner(px, line, 8, 0, 0); }
 
 /* The settings menu's fix picker: every fix with what it does and whether it is on in this run (fixes_list). */
 static void fill_fix_picker(settings_state *st)
@@ -2037,6 +2437,7 @@ int main(int argc, char **argv)
     const char *fix_choice=fixes_custom ? "custom" : "recommended";
 
     controls_defaults(&g_pad);
+    joymap_defaults(&g_jm);
     int from_cli = 0, cli_roland = 0;
     enum { ROLAND_UNSET, ROLAND_MUNT, ROLAND_WINDOWS, ROLAND_OFF } roland = ROLAND_UNSET;
     const char *mt32_roms = NULL;
@@ -2117,6 +2518,24 @@ int main(int argc, char **argv)
             i++;
         }
         else if (!strcmp(a, "--subtitles")) g_subtitles = 1;
+        else if (!strcmp(a, "--subtitle-size") && v) {
+            if (!strcmp(v, "auto")) g_sub_normal = 0;
+            else if (!strcmp(v, "normal")) g_sub_normal = 1;
+            else { fprintf(stderr, "--subtitle-size takes auto or normal\n"); return 2; }
+            i++;
+        }
+        else if (!strcmp(a, "--subtitle-position") && v) {
+            if (!strcmp(v, "bottom")) g_sub_top = 0;
+            else if (!strcmp(v, "top")) g_sub_top = 1;
+            else { fprintf(stderr, "--subtitle-position takes bottom or top\n"); return 2; }
+            i++;
+        }
+        else if (!strcmp(a, "--screenshot-note") && v) {
+            if (!strcmp(v, "yes")) g_shot_note_on = 1;
+            else if (!strcmp(v, "no")) g_shot_note_on = 0;
+            else { fprintf(stderr, "--screenshot-note takes yes or no\n"); return 2; }
+            i++;
+        }
         else if (!strcmp(a, "--adlib-effects")) g_adlib_effects = 1;
         else if (!strcmp(a, "--no-adlib-effects")) g_adlib_effects = 0;
         else if (!strcmp(a, "--cockpit-overlay")) g_cockpit_overlay = 1;
@@ -2150,6 +2569,10 @@ int main(int argc, char **argv)
             else if (!strcmp(a, "--pad-invert-x")) g_pad.invert_x = on;
             else if (!strcmp(a, "--pad-invert-y")) g_pad.invert_y = on;
             else { fprintf(stderr, "unknown option %s\n", a); return 2; }
+            i++;
+        }
+        else if ((!strcmp(a, "--joystick") || !strcmp(a, "--key-stick") || !strncmp(a, "--joy-", 6)) && v) {   /* joymap.h */
+            if (!joymap_set_option(&g_jm, a + 2, v)) { fprintf(stderr, "%s: not a valid value: %s (see docs/controllers.md)\n", a, v); return 2; }
             i++;
         }
         else if (!strcmp(a, "--screenshots") && v) { snprintf(g_pictures_dir, sizeof g_pictures_dir, "%s", v); i++; }
@@ -2318,8 +2741,11 @@ int main(int argc, char **argv)
                 "             [--crt] [--crt-scanlines 0|25|50|75|100] [--crt-lines 200|240|400|480] [--crt-beam sharp|soft|bloom]\n"
                 "             [--crt-mask] [--crt-mask-type aperture|slot|shadow] [--crt-brightness 100|115|130|145] [--crt-glow] [--crt-curve off|subtle|medium]\n"
                 "             [--colourblind off|protanopia|deuteranopia|tritanopia] [--subtitles]\n"
+"             [--subtitle-size auto|normal] [--subtitle-position bottom|top] [--screenshot-note yes|no]\n"
                 "             [--screenshots DIR] [--mac-sounds DIR] [--music-source default|mac|dos] [--sound-source default|mac|dos] [--adlib-effects | --no-adlib-effects] [--cockpit-overlay | --no-cockpit-overlay]\n"
                 "             [--remap A:B] [--pad-deadzone N] [--pad-fire1 N] [--pad-fire2 N] [--pad-invert-x Y|N] [--pad-invert-y Y|N] [--pad-keys B:KEY,...]\n"
+                "             [--joystick auto|yes|no] [--key-stick yes|no] [--joy-stick-x|--joy-stick-y|--joy-throttle|--joy-fire1|--joy-fire2 CONTROL]\n"
+                "             [--joy-keys CONTROL:KEY|...] [--joy-switches CONTROL:gear|flaps|brakes|...] (docs/controllers.md)\n"
                 "             [--mt32-seed N] [--coverage FILE] [--replay-fixes log|cli]\n"
                 "             [--audio-dump FILE] [--present scan|replay|interp|rerun] [--present-scale N]\n"
                 "             [--present-line-width auto|0..20] [--present-age interp|extrapolate] [--present-log FILE]\n"
@@ -2447,6 +2873,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    vjoy_setup();
     SDL_Window *win = NULL;
     SDL_Renderer *ren = NULL;
     int win_w = 320 * scale, win_h = 240 * scale;
@@ -2589,15 +3016,10 @@ int main(int argc, char **argv)
 #endif
     midistream_init(&H.midi);
 
-    SDL_Gamepad *pad = NULL;
-    SDL_Joystick *joy = NULL;
     {
         int n = 0;
         SDL_JoystickID *ids = SDL_GetJoysticks(&n);
-        if (ids && n > 0) {
-            if (SDL_IsGamepad(ids[0])) pad = SDL_OpenGamepad(ids[0]);
-            else joy = SDL_OpenJoystick(ids[0]);
-        }
+        for (int i = 0; ids && i < n; i++) dev_open(ids[i]);
         SDL_free(ids);
     }
 
@@ -2628,8 +3050,8 @@ int main(int argc, char **argv)
     /* A replay brings its own speed and boot time; a recording writes ours. */
     if (replay) g_setup_sound = 0;                  /* a replay brings its own inputs, SETUP's answers included */
     /* Tab in a replay saves to Pictures\OpenNighthawk like a live flight (owner, 20 Nov); the acceptance test's
-     * replay (F117_SHOT_AUTOTEST) or F117_SHOT_LEGACY keeps the screenshots/<session>-clock<N>.bmp names it reads */
-    if (replay && (getenv("F117_SHOT_AUTOTEST") || getenv("F117_SHOT_LEGACY"))) g_shot_legacy = 1;
+     * replay (F117_SHOT_AUTOTEST) keeps the screenshots/<session>-clock<N>.bmp names it reads */
+    if (replay && getenv("F117_SHOT_AUTOTEST")) g_shot_legacy = 1;
     if (!time_us) time_us = machine_local_time_us();
     if (!replay) save_fixset_check(save, win);      /* a replay brings its recorded set */
     if (!machine_boot(&H.m, H.mem, data, save, "F117.COM", ips, time_us, &hooks)) {
@@ -2754,23 +3176,23 @@ int main(int argc, char **argv)
             }
             if (g_pwx.go && g_pwx.done) g_pwx.thread = SDL_CreateThread(present_worker_main, "present-draw", NULL);
             if (g_pwx.thread && g_rlive_copy && !g_rlive_copies[0]) g_rlive_copies[0] = g_rlive_copy;
-            if (g_pwx.thread && g_rlive_copy && !getenv("F117_BLEND_CHECK") && !getenv("F117_NO_DEFERRED_COPY"))
+            if (g_pwx.thread && g_rlive_copy && !getenv("F117_BLEND_CHECK"))
                 for (int k = 0; k < 2; k++) if (g_rlive_copies[k]) remaster_live_set_deferred(g_rlive_copies[k], 1);   /* the copy stages its frame; the loop commits it after the copy */
-            if (g_remaster && !getenv("F117_REMASTER_FRAME") && !g_rlive) {
-                g_rlive = remaster_live_new(960, 720, ~0u, NULL);
+            if (g_remaster && !g_rlive) {
+                g_rlive = remaster_live_new(960, 720);
                 if (g_rlive && !g_rlive_copy) {
-                    g_rlive_copy = remaster_live_new(960, 720, ~0u, NULL);
-                    if (getenv("F117_STAGE2")) g_s2.scene = remaster_live_new(960, 720, ~0u, NULL);
+                    g_rlive_copy = remaster_live_new(960, 720);
+                    if (getenv("F117_STAGE2")) g_s2.scene = remaster_live_new(960, 720);
                     g_rlive_copies[0] = g_rlive_copy;
-                    if (g_rlive_copy && getenv("F117_PIPELINE") && !getenv("F117_NO_SLOT_SCENES"))
-                        g_rlive_copies[1] = remaster_live_new(960, 720, ~0u, NULL);
-                    if (g_rlive_copy && g_pwx.thread && !getenv("F117_BLEND_CHECK") && !getenv("F117_NO_DEFERRED_COPY"))
+                    if (g_rlive_copy && getenv("F117_PIPELINE"))
+                        g_rlive_copies[1] = remaster_live_new(960, 720);
+                    if (g_rlive_copy && g_pwx.thread && !getenv("F117_BLEND_CHECK"))
                         for (int k = 0; k < 2; k++) if (g_rlive_copies[k]) remaster_live_set_deferred(g_rlive_copies[k], 1);
                 }
             }
             if (g_s2.scene) s2_warmup();
-            if (g_pwx.thread && getenv("F117_COLLECT_THREAD") && atoi(getenv("F117_COLLECT_THREAD")) != 0 && g_replay == 2) {   /* the replay of each closed frame on a helper thread (docs/gpu-compositor.md); sync (a fixed cadence or F117_COLLECT_SYNC) keeps the results independent of timing */
-                const int sync = getenv("F117_REPLAY_FIXED_CADENCE") != NULL || getenv("F117_COLLECT_SYNC") != NULL;
+            if (g_pwx.thread && getenv("F117_COLLECT_THREAD") && atoi(getenv("F117_COLLECT_THREAD")) != 0 && g_replay == 2) {   /* the replay of each closed frame on a helper thread (docs/gpu-compositor.md); sync (a fixed cadence) keeps the results independent of timing */
+                const int sync = getenv("F117_REPLAY_FIXED_CADENCE") != NULL;
                 if (drawlive_collector_start(&g_live, &g_feed, sync, &g_collector_ops)) fprintf(stderr, "[collector] on%s: closed frames are replayed on a helper thread\n", sync ? " (synchronised)" : "");
             }
             if (g_pwx.thread) g_live.defer_release = 1;   /* the oldest step is released after the loop has waited for the worker */
@@ -2780,7 +3202,7 @@ int main(int argc, char **argv)
                 if (g_pal[k].go && g_pal[k].done)
                     g_pal[k].thread = SDL_CreateThread(pal_helper_main, "present-palette", &g_pal[k]);
             }
-            if (g_remaster && !getenv("F117_REMASTER_THREADS_OFF")) {
+            if (g_remaster) {
                 /* Keep modest pictures on four workers; larger rasters
                  * have enough rows to benefit from a larger share. */
                 int parts = g_scale >= 6 && SDL_GetNumLogicalCPUCores() >= 16 ? 8 : 4;
@@ -2832,7 +3254,6 @@ int main(int argc, char **argv)
             }
         }
     }
-    prio_up();
     const uint64_t start_ns = SDL_GetTicksNS();
     uint64_t paused_ns = 0, pause_began = 0;
     uint64_t discarded_clocks = 0;
@@ -2847,11 +3268,10 @@ int main(int argc, char **argv)
     int replay_x4 = 4;                              /* a replay's speed in quarters: 4 is normal */
     int jump_typing = 0;                            /* a replay: G pressed, the second to jump to being typed */
     unsigned long jump_secs = 0;
-    if (getenv("F117_REPLAY_START_X4")) replay_x4 = atoi(getenv("F117_REPLAY_START_X4"));   /* diagnostic: start a replay fast */
     uint64_t vt_ns = 0, vt_last = 0;                /* a replay's own clock, run at that speed */
     uint64_t seek_target = player && seek_secs > 0 ? (uint64_t)(seek_secs * (double)ips) : 0;   /* a replay runs flat out to here */
     int tabs_on = 0, esc_swallow = 0, switch_to_settings = 0;      /* the Esc menu: settings and keys as two tabs (a flight only: the original does nothing with Esc there) */
-    int running = 1, paused = 0, menu_paused = 0, diag_frame = 0, ref_open = 0, ref_page = 0, ref_cursor = -1, ref_wait = 0, ref_paused = 0, ref_frame = 0, rm_frame = 0, fx_frame = 0, wa_frame = 0, rp_frame = 0, sk_frame = 0;
+    int running = 1, paused = 0, menu_paused = 0, diag_frame = 0, ref_open = 0, ref_page = 0, ref_cursor = -1, ref_wait = 0, ref_paused = 0, ref_frame = 0, sk_frame = 0;
     int mouse_buttons = 0;
 
     while (running) {
@@ -2921,77 +3341,6 @@ int main(int argc, char **argv)
                 SDL_PushEvent(&e);
             }
         }
-        /* Exercise Q -> W through both binding lists using real SDL key events. */
-        {
-            static int phase;
-            if(getenv("F117_REMAP_AUTOTEST") && ++rm_frame>=5 && phase<6) {
-                SDL_Event e;SDL_zero(e);e.type=SDL_EVENT_KEY_DOWN;
-                if(phase==0) {e.key.scancode=SDL_SCANCODE_S;e.key.mod=(SDL_Keymod)(SDL_KMOD_CTRL|SDL_KMOD_ALT);phase=1;}
-                else if(phase==1) {
-                    int n;settings_defs(&n);
-                    if(settings_steps_to_row(&g_set,n+2))e.key.scancode=SDL_SCANCODE_DOWN;
-                    else {e.key.scancode=SDL_SCANCODE_RETURN;phase=2;}
-                } else if(phase==2 || phase==3) {
-                    const int want=phase==2 ? SDL_SCANCODE_Q : SDL_SCANCODE_W;
-                    if(g_set.keys[g_set.key_cursor].physical!=want)e.key.scancode=SDL_SCANCODE_DOWN;
-                    else {e.key.scancode=SDL_SCANCODE_RETURN;++phase;}
-                } else {e.key.scancode=SDL_SCANCODE_ESCAPE;++phase;}
-                SDL_PushEvent(&e);
-            }
-        }
-        /* F117_FIXES_AUTOTEST=1 (diagnostic): open the menu, choose Choose fixes, switch the first fix, come back. */
-        {
-            static int fx_next;
-            static int fx_rows=-1;
-            if(fx_rows<0) {settings_defs(&fx_rows);fx_rows=settings_root_steps(fx_rows+4)-4;}
-            if (getenv("F117_FIXES_AUTOTEST") && ++fx_frame >= 5 && fx_next < fx_rows + 8) {
-                const int k = fx_next++;
-                SDL_Event e;
-                SDL_zero(e);
-                e.type = SDL_EVENT_KEY_DOWN;
-                if (k == 0) { e.key.scancode = SDL_SCANCODE_S; e.key.mod = (SDL_Keymod)(SDL_KMOD_LCTRL | SDL_KMOD_LALT); }
-                else if (k <= fx_rows + 4) e.key.scancode = SDL_SCANCODE_DOWN;       /* to the Choose fixes row */
-                else if (k == fx_rows + 5) e.key.scancode = SDL_SCANCODE_RETURN;     /* open the picker */
-                else if (k == fx_rows + 6) e.key.scancode = SDL_SCANCODE_RETURN;     /* switch the first fix */
-                else e.key.scancode = SDL_SCANCODE_ESCAPE;                           /* back to the menu */
-                SDL_PushEvent(&e);
-            }
-        }
-        /* F117_WATCH_AUTOTEST=1 (diagnostic): open the menu, choose Watch a flight, take the second one in the list. */
-        {
-            static int wa_next;
-            static int wa_rows=-1;
-            if(wa_rows<0) {settings_defs(&wa_rows);wa_rows=settings_root_steps(wa_rows+5)-5;}
-            if (getenv("F117_WATCH_AUTOTEST") && ++wa_frame >= 5 && wa_next < wa_rows + 9) {
-                const int k = wa_next++;
-                SDL_Event e;
-                SDL_zero(e);
-                e.type = SDL_EVENT_KEY_DOWN;
-                if (k == 0) { e.key.scancode = SDL_SCANCODE_S; e.key.mod = (SDL_Keymod)(SDL_KMOD_LCTRL | SDL_KMOD_LALT); }
-                else if (k <= wa_rows + 5) e.key.scancode = SDL_SCANCODE_DOWN;       /* to the Watch a flight row */
-                else if (k == wa_rows + 6) e.key.scancode = SDL_SCANCODE_RETURN;     /* open the list */
-                else if (k == wa_rows + 7) e.key.scancode = SDL_SCANCODE_DOWN;       /* the second flight */
-                else e.key.scancode = SDL_SCANCODE_RETURN;
-                SDL_PushEvent(&e);
-            }
-        }
-        /* F117_REPLAY_AUTOTEST=1 (diagnostic, with --watch): at frames 200, 400 and 600 press -, - and 0, so the clock
-         * lines the speed keys print show the replay run at 1x, then half, a quarter, and normal again. */
-        {
-            if (getenv("F117_REPLAY_AUTOTEST")) {
-                ++rp_frame;
-                if (rp_frame == 200 || rp_frame == 400 || rp_frame == 600 || rp_frame == 620) {
-                    SDL_Event e;
-                    SDL_zero(e);
-                    e.type = SDL_EVENT_KEY_DOWN;
-                    e.key.scancode = rp_frame == 620 ? SDL_SCANCODE_R : rp_frame == 600 ? SDL_SCANCODE_0 : SDL_SCANCODE_MINUS;
-                    if (rp_frame == 620) e.key.mod = (SDL_Keymod)(SDL_KMOD_LCTRL | SDL_KMOD_LALT);   /* Ctrl+Alt+R: start again */
-                    SDL_PushEvent(&e);
-                }
-            }
-        }
-        /* F117_SEEK_AUTOTEST=1 (diagnostic, with --watch): at frame 100 press ], at frame 400 press [ (use
-         * F117_RESTART_DRYRUN=1 to see the restart it asks for). */
         {
             if (getenv("F117_JUMP_AUTOTEST")) {      /* diagnostic, with --watch: frames 100 to 103 type G 6 0 Enter (go to second 60) */
                 ++sk_frame;
@@ -3001,16 +3350,6 @@ int main(int argc, char **argv)
                     SDL_zero(e);
                     e.type = SDL_EVENT_KEY_DOWN;
                     e.key.scancode = typed[sk_frame - 100];
-                    SDL_PushEvent(&e);
-                }
-            }
-            if (getenv("F117_SEEK_AUTOTEST")) {
-                ++sk_frame;
-                if (sk_frame == 100 || sk_frame == 400) {
-                    SDL_Event e;
-                    SDL_zero(e);
-                    e.type = SDL_EVENT_KEY_DOWN;
-                    e.key.scancode = sk_frame == 100 ? SDL_SCANCODE_RIGHTBRACKET : SDL_SCANCODE_LEFTBRACKET;
                     SDL_PushEvent(&e);
                 }
             }
@@ -3033,14 +3372,15 @@ int main(int argc, char **argv)
         while (SDL_PollEvent(&ev)) {
             switch (ev.type) {
             case SDL_EVENT_QUIT: running = 0; break;
+            case SDL_EVENT_JOYSTICK_ADDED: dev_open(ev.jdevice.which); break;
+            case SDL_EVENT_JOYSTICK_REMOVED: dev_close(ev.jdevice.which); break;
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
-                if (g_set.open && g_set.padkey_stage == 1) {        /* Controller button as key: this is the button */
-                    g_set.padkey_button = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? ev.gbutton.button : ev.jbutton.button;
-                    if (g_set.padkey_button >= 0 && g_set.padkey_button <= 31) {
-                        g_set.padkey_stage = 2;
-                        snprintf(g_set.note, sizeof g_set.note, "Button %d", g_set.padkey_button);
-                    }
-                } else if (ref_open && ref_wait) {                  /* the Keys tab: a controller button for this row's game key */
+                if (ev.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN) {         /* a gamepad's press arrives as both events: the gamepad one counts */
+                    const int d = dev_index(ev.jbutton.which);
+                    if (d >= 0 && g_dev[d].pad) break;
+                }
+                if (ref_open && ref_wait && dev_index(ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? ev.gbutton.which : ev.jbutton.which) == 0 &&
+                           g_dev[0].pad) {                          /* the Keys tab: the first gamepad's button for this row's game key (others: bind_detect) */
                     const int button = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? ev.gbutton.button : ev.jbutton.button;
                     int n; const keyref_row *rows = keyref_rows(ref_page, &n);
                     const char *def = ref_cursor >= 0 && ref_cursor < n ? keyref_row_default(&rows[ref_cursor]) : NULL;
@@ -3142,7 +3482,7 @@ int main(int argc, char **argv)
                     tabs_on = 1; switch_to_settings = 1; esc_swallow = 1;                   /* ` in flight: the menu, on its Settings tab */
                 }
                 if (down && tabs_on && ev.key.scancode == SDL_SCANCODE_TAB) {              /* Tab: the other tab (not from inside a sub-screen) */
-                    if (g_set.open && g_set.page==SETTINGS_MAIN && !g_set.key_picker && !g_set.picker && !g_set.flight_picker && !g_set.text_picker && !g_set.padkey_stage) {
+                    if (g_set.open && g_set.page==SETTINGS_MAIN && !g_set.picker && !g_set.flight_picker && !g_set.text_picker && !g_set.bind_target) {
                         settings_key_event(&g_set, SKEY_ESC);                              /* close Settings without saving, keep the pause */
                         SDL_StopTextInput(win);
                         if (menu_paused) { paused_ns += SDL_GetTicksNS() - pause_began; paused = 0; menu_paused = 0; }
@@ -3212,6 +3552,12 @@ int main(int argc, char **argv)
                         settings_mark_saved(&g_set, "crt-curve", g_crt_curve == 1 ? "subtle" : g_crt_curve == 2 ? "medium" : "off");
                         settings_set_live(&g_set, "crt-curve", g_crt_curve);
                         settings_mark_saved(&g_set, "subtitles", g_subtitles ? "yes" : "no");
+                        settings_mark_saved(&g_set, "subtitle-size", g_sub_normal ? "normal" : "auto");
+                        settings_set_live(&g_set, "subtitle-size", g_sub_normal);
+                        settings_mark_saved(&g_set, "subtitle-position", g_sub_top ? "top" : "bottom");
+                        settings_set_live(&g_set, "subtitle-position", g_sub_top);
+                        settings_mark_saved(&g_set, "screenshot-note", g_shot_note_on ? "yes" : "no");
+                        settings_set_live(&g_set, "screenshot-note", g_shot_note_on);
                         settings_mark_saved(&g_set, "no-aspect", g_aspect_on ? "no" : "yes");
                         settings_mark_saved(&g_set, "adlib-effects", g_adlib_effects > 0 ? "yes" : "no");
                         snprintf(b, sizeof b, "%llu", (unsigned long long)ips);
@@ -3236,7 +3582,6 @@ int main(int argc, char **argv)
                         settings_mark_saved(&g_set, "map-marker-angle", g_marker_angle_choice);
                     }
                     fill_fix_picker(&g_set);
-                    fill_bindings(&g_set);
                     fill_flight_list(&g_set, save);
                     if (!paused) { paused = 1; pause_began = SDL_GetTicksNS(); menu_paused = 1; }
                     break;
@@ -3280,6 +3625,7 @@ int main(int argc, char **argv)
                             int kept = 0;
                             for (int j = 0; j < g_npadkeys; j++) if (g_padkeys[j].key != pad_key) g_padkeys[kept++] = g_padkeys[j];
                             if (kept != g_npadkeys) { g_npadkeys = kept; padkeys_save(settings_path); }
+                            if (joymap_clear_key(&g_jm, def)) joy_save_lists(settings_path);   /* nor any joystick control */
                         } else if (sc == SDL_SCANCODE_ESCAPE) {
                             ref_open = 0;
                             if (ref_paused) { paused_ns += SDL_GetTicksNS() - pause_began; paused = 0; ref_paused = 0; }
@@ -3289,15 +3635,17 @@ int main(int argc, char **argv)
                 }
                 if (g_set.open) {                           /* the menu has the keyboard */
                     if (down) {
-                        if (g_set.padkey_stage) {           /* Controller button as key: stage 1 waits for a button, stage 2 for this key */
-                            const SDL_Scancode psc = ev.key.scancode;
-                            if (psc == SDL_SCANCODE_ESCAPE) g_set.padkey_stage = 0;
-                            else if (g_set.padkey_stage == 2) {
-                                padkeys_set(g_set.padkey_button, psc);
-                                padkeys_save(settings_path);
-                                snprintf(g_set.note, sizeof g_set.note, "Button %d now presses %s", g_set.padkey_button, SDL_GetScancodeName(psc));
-                                g_set.padkey_stage = 0;
-                            }
+                        if (g_set.bind_target && g_set.bind_stage == 2) {   /* Control as a key: this is the key */
+                            const SDL_Scancode bsc = ev.key.scancode;
+                            const char *name = SDL_GetScancodeName(bsc);
+                            if (bsc == SDL_SCANCODE_ESCAPE) g_set.note[0] = 0;
+                            else if (name && *name && joymap_set_key(&g_jm, &g_bind_src, name)) {
+                                joy_save_lists(settings_path);
+                                char desc[96];
+                                jm_source_describe(&g_bind_src, desc, sizeof desc);
+                                snprintf(g_set.note, sizeof g_set.note, "%.40s: %.20s", desc, name);
+                            } else snprintf(g_set.note, sizeof g_set.note, "Could not bind that key");
+                            g_set.bind_target = 0; g_set.bind_stage = 0;
                             break;
                         }
                         const SDL_Scancode sc = ev.key.scancode;
@@ -3311,37 +3659,7 @@ int main(int argc, char **argv)
                             char *clip = SDL_GetClipboardText();
                             if (clip) { settings_text_input(&g_set, clip); SDL_free(clip); }
                         } else if (k >= 0) settings_key_event(&g_set, (settings_key)k);
-                        if(g_set.key_assign) {
-                            g_set.key_assign=0;
-                            char *before=remap_export();
-                            int valid=before!=NULL;
-                            if(valid && g_set.remap_from==g_set.remap_to)remap_remove((SDL_Scancode)g_set.remap_from);
-                            else if(valid) {
-                                valid=remap_set((SDL_Scancode)g_set.remap_from,(SDL_Scancode)g_set.remap_to);
-                            }
-                            if(!valid || !save_remaps(settings_path)) {
-                                if(before) {remap_clear();remap_add(before);}
-                                snprintf(g_set.note,sizeof g_set.note,"Could not save key binding");
-                            } else snprintf(g_set.note,sizeof g_set.note,"Key binding saved");
-                            free(before);fill_bindings(&g_set);
-                        }
                         if (g_set.picks_changed && !g_set.picker) { g_set.picks_changed = 0; write_custom_fixes(&g_set, settings_path); }
-                        if (g_set.clear_padkeys) {          /* Clear controller keys: forget them now and in the file */
-                            g_set.clear_padkeys = 0;
-                            g_npadkeys = 0;
-                            padkeys_save(settings_path);
-                            snprintf(g_set.note, sizeof g_set.note, "Controller keys cleared");
-                        }
-                        if (g_set.clear_remaps) {           /* Clear key remaps: forget them now and in the file */
-                            g_set.clear_remaps = 0;
-                            char *before=remap_export();
-                            if(before) {
-                                remap_clear();
-                                if(!save_remaps(settings_path)) {remap_add(before);snprintf(g_set.note,sizeof g_set.note,"Could not save key bindings");}
-                                else snprintf(g_set.note,sizeof g_set.note,"Key remaps cleared");
-                                free(before);fill_bindings(&g_set);
-                            }
-                        }
                         if (g_set.changed_live) {
                             g_set.changed_live = 0;
                             int n; const setting_def *d = settings_defs(&n);
@@ -3373,6 +3691,9 @@ int main(int argc, char **argv)
                                 }
                                 if (!strcmp(d[i].key, "crt-brightness")) g_crt_brightness = atoi(settings_value(&g_set, i));
                                 if (!strcmp(d[i].key, "crt-glow")) g_crt_glow = !strcmp(settings_value(&g_set, i), "yes");
+                                if (!strcmp(d[i].key, "subtitle-size")) g_sub_normal = !strcmp(settings_value(&g_set, i), "normal");
+                                if (!strcmp(d[i].key, "subtitle-position")) g_sub_top = !strcmp(settings_value(&g_set, i), "top");
+                                if (!strcmp(d[i].key, "screenshot-note")) g_shot_note_on = !strcmp(settings_value(&g_set, i), "yes");
                                 if (!strcmp(d[i].key, "crt-curve")) {
                                     const char *cv = settings_value(&g_set, i);
                                     g_crt_curve = !strcmp(cv, "subtle") ? 1 : !strcmp(cv, "medium") ? 2 : 0;
@@ -3395,7 +3716,7 @@ int main(int argc, char **argv)
                                 if (!wrote) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "F-117A", "Could not write f117a.ini", win);
                                 free(text);
                                 free(out);
-                                if(wrote && g_set.reset_all) {remap_clear();g_npadkeys=0;fill_bindings(&g_set);}
+                                if(wrote && g_set.reset_all) {remap_clear();g_npadkeys=0;}
                                 if (wrote && restart && restart_wanted(win)) {
                                     char **next=settings_restart_args(&g_set,orig_argv,settings_path);
                                     if(next && restart_game(next,NULL,NULL))running=0;
@@ -3422,7 +3743,23 @@ int main(int argc, char **argv)
                         break;
                     }
                 }
-                if (!paused && live) key_event(remap_apply(ev.key.scancode), down);   /* repeats re-send the make code */
+                if (live) {
+                    const SDL_Scancode gk = remap_apply(ev.key.scancode);
+                    int bit = 0;
+                    switch (gk) {
+                    case SDL_SCANCODE_LEFT: case SDL_SCANCODE_KP_4: bit = 1; break;
+                    case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_KP_6: bit = 2; break;
+                    case SDL_SCANCODE_UP: case SDL_SCANCODE_KP_8: bit = 4; break;
+                    case SDL_SCANCODE_DOWN: case SDL_SCANCODE_KP_2: bit = 8; break;
+                    case SDL_SCANCODE_KP_7: bit = 1 | 4; break;
+                    case SDL_SCANCODE_KP_9: bit = 2 | 4; break;
+                    case SDL_SCANCODE_KP_1: bit = 1 | 8; break;
+                    case SDL_SCANCODE_KP_3: bit = 2 | 8; break;
+                    default: break;
+                    }
+                    if (bit) { if (down) g_keystick_held |= bit; else g_keystick_held &= ~bit; }   /* the diagonals hold two directions */
+                    if (!paused) key_event(gk, down);                 /* repeats re-send the make code */
+                }
                 break;
             }
             case SDL_EVENT_TEXT_INPUT:                  /* typed text for the Folders screen */
@@ -3452,33 +3789,85 @@ int main(int argc, char **argv)
         if (!running) break;
 
         /* The analog stick on the game port: axes 0..255, buttons (controls.h: dead zone, inversion, fire buttons). */
-        if ((pad || joy) && live) {
-            int rx, ry;
-            unsigned held = 0;
-            if (pad) {
-                rx = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX);
-                ry = SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY);
-                if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)g_pad.fire1)) held |= 1u << g_pad.fire1;
-                if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)g_pad.fire2)) held |= 1u << g_pad.fire2;
-            } else {
-                rx = SDL_GetJoystickAxis(joy, 0);
-                ry = SDL_GetJoystickAxis(joy, 1);
-                if (SDL_GetJoystickButton(joy, g_pad.fire1)) held |= 1u << g_pad.fire1;
-                if (SDL_GetJoystickButton(joy, g_pad.fire2)) held |= 1u << g_pad.fire2;
+        {
+            const uint64_t now_ns = SDL_GetTicksNS();
+            static uint64_t last_stick_ns;
+            const double dt = last_stick_ns ? (double)(now_ns - last_stick_ns) / 1e9 : 0.0;
+            last_stick_ns = now_ns;
+            static int joy_replay = -1;
+            if (joy_replay < 0) joy_replay = getenv("F117_JOY_IN_REPLAY") != NULL;
+            const int feed = live || joy_replay;
+            if (g_nvscript) {                                 /* the script's clock: the machine's, plus time spent paused (the menu) */
+                const uint64_t paused_all = paused_ns + (paused ? now_ns - pause_began : 0);
+                vjoy_run(H.m.cpu.icount + (uint64_t)((double)paused_all * (double)ips / 1e9));
             }
-            for (int j = 0; j < g_npadkeys; j++) {              /* buttons that act as keys: a press or release of the key */
-                const int now = pad ? SDL_GetGamepadButton(pad, (SDL_GamepadButton)g_padkeys[j].button)
-                                    : SDL_GetJoystickButton(joy, g_padkeys[j].button);
-                if (now != g_padkeys[j].held) {
-                    g_padkeys[j].held = now;
-                    if (!paused) key_event(g_padkeys[j].key, now);
+            bind_frame(&g_set, settings_path);
+            if (ref_open && ref_wait && !g_set.open) {         /* the Keys tab: any joystick control for this row's game key */
+                int nrows; const keyref_row *krows = keyref_rows(ref_page, &nrows);
+                const char *def = ref_cursor >= 0 && ref_cursor < nrows ? keyref_row_default(&krows[ref_cursor]) : NULL;
+                jm_source src;
+                if (def && bind_detect(1, JM_CAPTURE_PRESS, 1, &src)) {
+                    if (joymap_set_key(&g_jm, &src, def)) joy_save_lists(settings_path);
+                    ref_wait = 0;
+                }
+            } else if (!(g_set.open && g_set.bind_target)) bind_detect(0, 0, 0, NULL);
+            /* SETUP stays hidden only while our answers run (about 1.3 s of machine time); if it is still up after
+             * 5 s something unexpected is on screen, so show it */
+            if (g_setup_hide && H.m.cpu.icount - g_setup_icount > (uint64_t)(H.m.ips ? H.m.ips : 60000000u) * 5u) {
+                g_setup_hide = 0;
+                fprintf(stderr, "[setup] still running after 5 s: showing it\n");
+            }
+            hotas_tick(now_ns, feed && !paused && !g_set.open && !ref_open);
+            /* The analog stick on the game port: axes 0..255, buttons (controls.h: dead zone, inversion, fire buttons;
+             * joymap.h: other axes and buttons, the keyboard on the stick). */
+            if (feed && H.m.cpu.icount > g_calib_until) {         /* buttons that act as keys work with the game's joystick on or off */
+                int present;
+                for (int j = 0; j < g_npadkeys; j++) {              /* buttons that act as keys: a press or release of the key */
+                    const int now = !g_ndev ? 0 : g_dev[0].pad ? SDL_GetGamepadButton(g_dev[0].pad, (SDL_GamepadButton)g_padkeys[j].button)
+                                                                  : SDL_GetJoystickButton(g_dev[0].joy, g_padkeys[j].button);
+                    if (now != g_padkeys[j].held) {
+                        g_padkeys[j].held = now;
+                        if (!paused) key_event(g_padkeys[j].key, now);
+                    }
+                }
+                for (int j = 0; j < g_jm.nkeys; j++) {              /* any control of any device as a key */
+                    const int raw = src_raw(&g_jm.keys[j].src, &present);
+                    const int now = present && jm_pressed(&g_jm.keys[j].src, raw, g_jkheld[j]);
+                    if (now != g_jkheld[j]) {
+                        g_jkheld[j] = now;
+                        const SDL_Scancode sc = SDL_GetScancodeFromName(g_jm.keys[j].key);
+                        if (!paused && sc != SDL_SCANCODE_UNKNOWN) key_event(sc, now);
+                    }
                 }
             }
-            const unsigned b = controls_buttons(&g_pad, held);
-            unsigned axis[4] = { controls_axis(&g_pad, rx, g_pad.invert_x), controls_axis(&g_pad, ry, g_pad.invert_y), 0x100, 0x100 };
-            if (axis[0] != last_axis[0] || axis[1] != last_axis[1] || b != last_buttons) {
-                machine_joystick(&H.m, 1, axis, b);
-                last_axis[0] = axis[0]; last_axis[1] = axis[1]; last_buttons = b;
+            const int port_on = g_jm.joystick != 0 && (g_setup_sound ? g_stick_yes : g_ndev > 0);
+            if (feed && port_on && H.m.cpu.icount > g_calib_until) {
+                int rx = 0, ry = 0, present;
+                unsigned held = 0;
+                if (g_jm.stick_x.kind == JM_AXIS) rx = jm_axis(&g_jm.stick_x, src_raw(&g_jm.stick_x, &present));
+                else if (g_ndev) rx = g_dev[0].pad ? SDL_GetGamepadAxis(g_dev[0].pad, SDL_GAMEPAD_AXIS_LEFTX) : SDL_GetJoystickAxis(g_dev[0].joy, 0);
+                if (g_jm.stick_y.kind == JM_AXIS) ry = jm_axis(&g_jm.stick_y, src_raw(&g_jm.stick_y, &present));
+                else if (g_ndev) ry = g_dev[0].pad ? SDL_GetGamepadAxis(g_dev[0].pad, SDL_GAMEPAD_AXIS_LEFTY) : SDL_GetJoystickAxis(g_dev[0].joy, 1);
+                if (g_jm.key_stick) {                               /* the arrow keys on the stick: the game ignores them while a stick is on */
+                    jm_key_stick(g_keystick_held, dt, &g_keystick_x, &g_keystick_y);
+                    rx += g_keystick_x; ry += g_keystick_y;
+                    if (rx > 32767) rx = 32767; if (rx < -32767) rx = -32767;
+                    if (ry > 32767) ry = 32767; if (ry < -32767) ry = -32767;
+                }
+                const jm_source *fs[2] = { &g_jm.fire1, &g_jm.fire2 };
+                const int fbtn[2] = { g_pad.fire1, g_pad.fire2 };
+                for (int f = 0; f < 2; f++) {
+                    int on = 0;
+                    if (fs[f]->kind != JM_NONE) { const int raw = src_raw(fs[f], &present); on = present && jm_pressed(fs[f], raw, g_firehold[f]); g_firehold[f] = on; }
+                    else if (g_ndev) on = g_dev[0].pad ? SDL_GetGamepadButton(g_dev[0].pad, (SDL_GamepadButton)fbtn[f]) : SDL_GetJoystickButton(g_dev[0].joy, fbtn[f]);
+                    if (on) held |= 1u << fbtn[f];
+                }
+                const unsigned b = controls_buttons(&g_pad, held);
+                unsigned axis[4] = { controls_axis(&g_pad, rx, g_pad.invert_x), controls_axis(&g_pad, ry, g_pad.invert_y), 0x100, 0x100 };
+                if (axis[0] != last_axis[0] || axis[1] != last_axis[1] || b != last_buttons) {
+                    machine_joystick(&H.m, 1, axis, b);
+                    last_axis[0] = axis[0]; last_axis[1] = axis[1]; last_buttons = b;
+                }
             }
         }
 
@@ -3637,20 +4026,6 @@ int main(int argc, char **argv)
                     if (cleared) fflush(audio_queue_log);
                 }
             }
-            {   /* F117_PEEKW=CLOCK:PHYSADDR:N (diagnostic): print N little-endian words from that address once, when the clock reaches CLOCK */
-                static const char *pw; static int pwinit; static uint64_t pwat;
-                if (!pwinit) { pwinit = 1; pw = getenv("F117_PEEKW"); if (pw) pwat = strtoull(pw, NULL, 0); }
-                if (pw && pwat && H.m.cpu.icount >= pwat) {
-                    pwat = 0;
-                    const char *q = strchr(pw, ':');
-                    const unsigned long long addr = q ? strtoull(q + 1, NULL, 16) : 0;
-                    const char *nq = q ? strchr(q + 1, ':') : NULL;
-                    const int n = nq ? atoi(nq + 1) : 1;
-                    fprintf(stderr, "[peekw] clock %llu at %05llX:", (unsigned long long)H.m.cpu.icount, addr);
-                    for (int k = 0; k < n && k < 256; k++) fprintf(stderr, " %d", (int16_t)(H.m.mem[(addr + 2 * k) & 0xFFFFF] | H.m.mem[(addr + 2 * k + 1) & 0xFFFFF] << 8));
-                    fprintf(stderr, "\n");
-                }
-            }
             {   /* F117_POKE=CLOCK:PHYSADDR:HEXBYTES[,...] (diagnostic): write bytes into the machine's memory once, when the clock reaches CLOCK;
                  * for testing a guess about the game's state (the machine is not otherwise touched) */
                 static const char *pk; static int pinit; static uint64_t pat;
@@ -3776,17 +4151,14 @@ int main(int argc, char **argv)
                 if (g_loop_timing) { bt1 = SDL_GetTicksNS(); g_bt[0] += bt1 - bt0; bt0 = bt1; }
                 /* Overlap (docs/gpu-compositor.md, step 5): while the worker still draws the previous picture, publish, plan and run the copy for the next one, and
                  * only then wait. Safe because the plan carries the steps it names and the replayed picture, the oldest step is released after the wait, the copy
-                 * writes its own record list and staged frame (committed after the wait), and the wide width is unchanged. F117_NO_COPY_OVERLAP=1: as before. */
+                 * writes its own record list and staged frame (committed after the wait), and the wide width is unchanged. */
                 if (g_pipe) pw_select();
-                pev("iter-top");
                 if (g_pipe && g_rlive_copies[1]) g_rlive_copy = g_rlive_copies[g_pwc - g_pws];       /* this slot's scene instance: the previous picture of the slot has finished */
                 int early = 0, early_planned = 0, early_copied = 0;
                 drawlive_plan eplan;
                 {
-                    static int overlap_mode = -1;   /* F117_OVERLAP_MODE: 0 as before; 1 publish and plan before the wait, copy after it; 2 (default) the copy before the wait too: the picture costs the larger of its halves, not their sum (docs/gpu-compositor.md, step 5) */
-                    if (overlap_mode < 0) { const char *e = getenv("F117_OVERLAP_MODE"); overlap_mode = e ? atoi(e) : 2; }
                     static int overlap = -1;
-                    if (overlap < 0) overlap = overlap_mode >= 1 && !getenv("F117_NO_COPY_OVERLAP") && !getenv("F117_BLEND_CHECK") && !getenv("F117_STAGE2") && !getenv("F117_NO_DEFERRED_COPY");
+                    if (overlap < 0) overlap = !getenv("F117_BLEND_CHECK") && !getenv("F117_STAGE2");   /* the copy runs before the wait: the picture costs the larger of its halves, not their sum (docs/gpu-compositor.md, step 5) */
                     if (overlap && g_pw.busy && g_remaster && g_rlive && g_rlive_copy && g_scale >= 1 && !g_live.check && g_live.defer_release) {
                         const int ww0 = wide_width();
                         if (ww0 == g_pw.ww && (ww0 == 0 || (g_wtex && g_wpix && g_ww == ww0))) {
@@ -3795,7 +4167,7 @@ int main(int argc, char **argv)
                             if (drawlive_plan_interp(&g_live, &H.m, &fresh, H.m.cpu.icount + (g_age ? g_frame_ips : 0), &eplan)) {
                                 early_planned = 1;
                                 rerun_set_wide(ww0 ? ww0 * 130 / (320 * g_scale) : 100);
-                                if (overlap_mode >= 2) {
+                                {
                                     remaster_live_ignore_palette_override(1);   /* the worker may be composing with its frame's palette override */
                                     const uint64_t ec0 = g_loop_timing ? SDL_GetTicksNS() : 0;
                                     drawlive_prepare_rerun(&g_live, &eplan);
@@ -3810,10 +4182,10 @@ int main(int argc, char **argv)
                 {   /* F117_STAGE2_EARLY_SLICE=1 (opt-in): Stage 2's running scene copy gets a slice while the worker still draws the previous picture, not after the wait for it.
                      * At the missile hit the copy (about 6 ms) and the worker (about 9 ms) otherwise run back to back, about 16 ms a picture; the slice steps the copy into its own
                      * scene instance, which the worker never reads (the commit comes after the wait), under the palette guard the early copy of the default path uses.
-                     * F117_STAGE2_EARLY_MS (default 6) bounds it. */
+                     * It is bounded at 6 ms. */
                     g_early_ran = 0;
-                    static int early_slice = -1; static double early_ms = 6.0;
-                    if (early_slice < 0) { const char *e = getenv("F117_STAGE2_EARLY_SLICE"); early_slice = e ? atoi(e) != 0 : 1; const char *m = getenv("F117_STAGE2_EARLY_MS"); if (m) early_ms = atof(m); }
+                    static int early_slice = -1; const double early_ms = 6.0;
+                    if (early_slice < 0) { const char *e = getenv("F117_STAGE2_EARLY_SLICE"); early_slice = e ? atoi(e) != 0 : 1; }
                     if (early_slice && g_pw.busy && g_s2.job && g_s2.sc[0]) {
                         const double es0 = (double)SDL_GetTicksNS() / 1e6;
                         remaster_live_ignore_palette_override(1);
@@ -3831,9 +4203,7 @@ int main(int argc, char **argv)
                 g_fine = NULL;
                 if (g_pw.busy) {
                     pw_release();                            /* (a job planned and never released would be waited for for ever) */
-                    pev("wait-done-begin");
                     SDL_WaitSemaphore(g_pwx.done);
-                    pev("wait-done-end");
                     if (g_loop_timing) { bt1 = SDL_GetTicksNS(); frame_wait_ns = bt1 - bt0; g_bt[1] += frame_wait_ns; bt0 = bt1; }
                     g_pw.busy = 0;
                     if (g_pipe) { g_pwx.fifo[0] = g_pwx.fifo[1]; g_pwx.nfifo--; }
@@ -4083,15 +4453,12 @@ int main(int argc, char **argv)
                             const unsigned slots = remaster_stage2_projectile_slots(g_s2.sc[ka], g_s2.sc[kb], &H.m);
                             if (slots) {
                                 { const char *ep = getenv("F117_STAGE2_HIT_PALETTE"); g_pw.late_flash_palette = !(ep && atoi(ep) == 0); }
-                                if (!g_s2.proj_scene) g_s2.proj_scene = remaster_live_new(960, 720, ~0u, NULL);
-                                const uint64_t start = SDL_GetTicksNS();
+                                if (!g_s2.proj_scene) g_s2.proj_scene = remaster_live_new(960, 720);
                                 const rerun_snap *pose_a = a, *pose_b = b;
                                 /* The projectile stands at the same moment as the rest of this picture's scene (plan.t on the
                                  * smoothed playback clock), so it moves with the world. A pose on the real-time clock ran ahead of
                                  * the scene and was clamped at the newest step: the owner saw it jump and stall (25 Nov 23:27). */
                                 double pose_t = plan.t;
-                                const char *phase = getenv("F117_STAGE2_PROJECTILE_PHASE");   /* diagnostic offset in steps */
-                                if (phase) pose_t += atof(phase);
                                 if (pose_t > 1.0) {
                                     const drawlive_step *previous, *newest;
                                     drawlive_steps(&g_live, &previous, &newest);
@@ -4105,11 +4472,6 @@ int main(int argc, char **argv)
                                 const int copied = rerun_draw_projectiles(pose_a, pose_b, pose_t, pose_a, pose_b, pose_t,
                                                                           slots, g_s2.proj_scene);
                                 blended = copied && remaster_stage2_add_projectiles(g_rlive_copy, g_s2.proj_scene, slots);
-                                if (getenv("F117_STAGE2_PROJECTILE_TRACE"))
-                                    fprintf(stderr, "[projectile-copy] clock %llu slots %03x copied %d applied %d in %.3f ms pose %.3f age %llu\n",
-                                            (unsigned long long)H.m.cpu.icount, slots, copied, blended,
-                                            (double)(SDL_GetTicksNS() - start) / 1e6, pose_t,
-                                            (unsigned long long)g_present_plan_age);
                             }
                         }
                         if (blended) {
@@ -4157,9 +4519,7 @@ int main(int argc, char **argv)
                     const double pc0 = (double)SDL_GetTicksNS() / 1e6;
                     drawlive_commit_rerun(&g_live, &plan);   /* its records go to the job */
                     g_ph[6] = (double)SDL_GetTicksNS() / 1e6 - pc0;
-                    pev("main-wait-begin");
                     if (g_pipe && !g_rlive_copies[1]) pw_wait_a();   /* one shared instance: the setup of the previous picture reads the committed scene and must have finished before the next replaces it */
-                    pev("main-wait-end");
                     const double lc0 = (double)SDL_GetTicksNS() / 1e6;
                     if (g_rlive_copy) remaster_live_commit(g_rlive_copy);   /* its frame becomes the one the worker will compose (deferred mode: the worker is idle here) */
                     g_ph[7] = (double)SDL_GetTicksNS() / 1e6 - lc0;
@@ -4182,7 +4542,6 @@ int main(int argc, char **argv)
                     }
                     g_pw_pending = 1;
                     pw_release_a();                        /* released before the present call (pw_release) */
-                    pev("main-release");
                 }
             } else {
                 if (H.m.ips && !H.frame.text) drawfeed_flush_stale(&g_feed, H.m.cpu.icount, H.m.ips / 8);
@@ -4340,14 +4699,6 @@ int main(int argc, char **argv)
                     fprintf(sf, "P6\n%d %d\n255\n", w, h);
                     for (int k = 0; k < w * h; k++) { const uint8_t rgb[3] = { (uint8_t)(px[k] >> 16), (uint8_t)(px[k] >> 8), (uint8_t)px[k] }; fwrite(rgb, 1, 3, sf); }
                     fclose(sf); left--;
-                    if (getenv("F117_SHOT_TAGS") && g_live.shown_tag && g_scale > 0) {     /* diagnostic: the origin tags of the map's pixels in this picture */
-                        unsigned long cnt[64] = { 0 };
-                        const int sc = g_scale, W = 320 * sc;
-                        for (int y = 111 * sc; y < 169 * sc; y++) for (int x = 76 * sc; x < 149 * sc; x++) cnt[g_live.shown_tag[(size_t)y * W + x] & 63]++;
-                        fprintf(stderr, "[tags] clock %llu map pixels by origin tag:", (unsigned long long)H.m.cpu.icount);
-                        for (int k = 0; k < 64; k++) if (cnt[k]) fprintf(stderr, " %d:%lu", k, cnt[k]);
-                        fprintf(stderr, " (kind %d)\n", g_live.diag_kind);
-                    }
                 }
                 }
                 if (!left && next_from) {
@@ -4418,7 +4769,9 @@ int main(int argc, char **argv)
         if (WIDE_IS(show)) { const int sh = remaster_shake_px(w); if (sh > 0) dstv.x -= (float)sh * dstv.w / (float)w; }   /* F117_REMASTER_SHAKE (opt-in) */
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
-        if (g_crt_gpu_state && crt_any_active()) {
+        if (g_setup_hide && !g_set.open) {
+            /* SETUP is being answered for the player: its text and calibration screens are not shown */
+        } else if (g_crt_gpu_state && crt_any_active()) {
             float tw = 0.0f, th = 0.0f;
             SDL_GetTextureSize(show, &tw, &th);
             crt_gpu_uniforms u;
@@ -4450,14 +4803,12 @@ int main(int argc, char **argv)
             settings_render(&g_set, menu_pixels, 640, 400);
             if (tabs_on) keyref_tabs(0, menu_pixels, 640, 400);
             const char *shot = getenv("F117_MENU_SHOT");
-            const char *shot_state=getenv("F117_MENU_SHOT_STATE"), *shot_key=getenv("F117_MENU_SHOT_KEY");
+            const char *shot_state=getenv("F117_MENU_SHOT_STATE");
             const int shot_ready=(!shot_state ||
                 (!strcmp(shot_state,"audio") && g_set.page==SETTINGS_AUDIO) ||
                 (!strcmp(shot_state,"advanced") && g_set.page==SETTINGS_ADVANCED) ||
-                (!strcmp(shot_state,"keys") && g_set.key_picker && !g_set.key_target) ||
-                (!strcmp(shot_state,"targets") && g_set.key_picker && g_set.key_target) ||
-                (!strcmp(shot_state,"reset") && g_set.reset_all)) &&
-                (!shot_key || (g_set.key_picker && g_set.keys[g_set.key_cursor].physical==SDL_GetScancodeFromName(shot_key)));
+                (!strcmp(shot_state,"controls") && g_set.page==SETTINGS_CONTROLS) ||
+                (!strcmp(shot_state,"reset") && g_set.reset_all));
             if (shot && shot_ready) {
                 FILE *sf = fopen(shot, "wb");
                 if (sf) {
@@ -4474,28 +4825,9 @@ int main(int argc, char **argv)
         }
         if ((g_sub.ready || g_subtitles) && !g_set.open && !ref_open && tex_menu) {      /* the radio call as text */
             const char *line = sub_text(&g_sub, (unsigned long)SDL_GetTicks());
-            if (line && getenv("F117_SUB_LOG")) {                   /* diagnostic: say each new line, with the clock */
-                static char shown[96];
-                if (strcmp(shown, line)) { snprintf(shown, sizeof shown, "%s", line); fprintf(stderr, "subtitle: %s at clock %llu\n", line, (unsigned long long)H.m.cpu.icount); }
-            }
             if (line) {
                 memset(menu_pixels, 0, sizeof menu_pixels);
                 draw_subtitle(menu_pixels, line);
-                static int sub_shot_done;
-                if (getenv("F117_SUB_SHOT") && !sub_shot_done && strchr(line, ' ')) {     /* diagnostic: save the overlay once */
-                    FILE *sf2 = fopen(getenv("F117_SUB_SHOT"), "wb");
-                    if (sf2) {
-                        fprintf(sf2, "P6\n640 400\n255\n");
-                        for (int k = 0; k < 640 * 400; k++) {
-                            const uint32_t v = menu_pixels[k];
-                            const unsigned a = v >> 24;
-                            const uint8_t rgb[3] = { (uint8_t)((((v >> 16) & 255) * a) / 255), (uint8_t)((((v >> 8) & 255) * a) / 255), (uint8_t)(((v & 255) * a) / 255) };
-                            fwrite(rgb, 1, 3, sf2);
-                        }
-                        fclose(sf2);
-                        sub_shot_done = 1;
-                    }
-                }
                 SDL_UpdateTexture(tex_menu, NULL, menu_pixels, 640 * 4);
                 SDL_RenderTexture(ren, tex_menu, NULL, &dst);
             }
@@ -4533,9 +4865,9 @@ int main(int argc, char **argv)
             SDL_UpdateTexture(tex_menu, NULL, menu_pixels, 640 * 4);
             SDL_RenderTexture(ren, tex_menu, NULL, &dst);
         }
-        if (g_shot_note && SDL_GetTicks() < g_shot_note_until && tex_menu) {
+        if (g_shot_note_on && g_shot_note && SDL_GetTicks() < g_shot_note_until && tex_menu) {
             memset(menu_pixels, 0, sizeof menu_pixels);
-            draw_subtitle(menu_pixels, g_shot_note);
+            draw_note(menu_pixels, g_shot_note);
             SDL_UpdateTexture(tex_menu, NULL, menu_pixels, 640 * 4);
             SDL_RenderTexture(ren, tex_menu, NULL, &dst);
         }

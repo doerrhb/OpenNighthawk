@@ -97,7 +97,7 @@ logic unless it says it is a fix; "optional" means off until you ask for it):
     watched again with `--watch`, with seek, speed and jump keys.
   - *An in-game settings menu* (the ` key) with a description for every
     option, changed values in blue, and a Keys tab.
-  - *Key remapping* (all 101 game keys) and *controller support* (dead zone,
+  - *Key remapping* (on the Keys tab, or any key with `--remap`) and *controller support* (dead zone,
     inversion, fire buttons, any button sent as a key).
   - *Sound*: AdLib through an OPL emulator, the PC speaker with smoothed
     digitised speech, and Roland music through Munt using your own MT-32 ROMs
@@ -123,13 +123,15 @@ logic unless it says it is a fix; "optional" means off until you ask for it):
   - *Model detail* (Full by default in Remastered): every building and object
     in its most detailed version at any distance, so lights no longer appear
     suddenly as you fly closer.
-  - *CRT look* (scanlines, phosphor mask, glow).
+  - *CRT look* (scanlines, phosphor mask, glow, curvature), drawn on the GPU
+    with no extra frame delay when the GPU present path is on.
 - **Optional sound**
   - *Hybrid sound*: Roland music with AdLib effects together, or the Macintosh
     version's recordings in place of the DOS sounds, from files you supply.
   - *A fixed Munt seed* so the same input renders the same audio.
 - **Optional accessibility and play options**
-  - *Subtitles* for the radio calls and a *colour-vision aid* for the HUD.
+  - *Subtitles* for the radio calls (size and screen edge adjustable; long
+    lines wrap instead of being cut off) and a *colour-vision aid* for the HUD.
   - *`--fix QUIZ`* brings back the aircraft-identification quiz on the GOG and Steam releases (both ship the same START.EXE, with the quiz switched off).
   - *A 386DX/33 timing profile* to play at a 1991 PC's pace.
 
@@ -272,7 +274,8 @@ build\f117a.exe --data "C:\GOG Games\F-117A"
 ```
 
 The game asks its original SETUP questions at each start (joystick, sound
-card), as it did in 1991. Answer 2 for AdLib, or 3 for Roland with `roland`
+card), as it did in 1991, unless a sound driver is chosen in the settings: then
+the app answers them (and calibrates a connected joystick) without showing SETUP. Answer 2 for AdLib, or 3 for Roland with `roland`
 set (and, for Munt, `mt32-roms`).
 
 **Game and fixes**
@@ -333,8 +336,11 @@ set (and, for Munt, `mt32-roms`).
 | `--watch latest\|SESSION`, `--seek SECONDS`, `--replay-fixes log\|cli` | play a recorded session again (from the sessions folder beside the save folder), starting this many seconds in; use the fix set recorded in the log, or this command line's |
 | `--remap A:B` | swap two keys, in SDL key names (`Q:W`, `Left Shift`, `F5`, `Keypad 4`); repeatable. The Keys tab in the settings menu does the same |
 | `--pad-deadzone N`, `--pad-fire1 N`, `--pad-fire2 N`, `--pad-invert-x`, `--pad-invert-y`, `--pad-keys B:KEY,...` | controller options: the stick dead zone (0 to 50), the fire buttons, axis inversion, and extra buttons sent as keys (for example `2:G,3:Left Shift`) |
+| `--joystick auto\|yes\|no`, `--key-stick yes\|no`, `--joy-stick-x`, `--joy-stick-y`, `--joy-throttle`, `--joy-fire1`, `--joy-fire2` CONTROL, `--joy-keys`, `--joy-switches` LIST | joysticks, HOTAS and pedals: SETUP's joystick answer, the arrow keys on the stick, and which control of which device does what ([controllers.md](docs/controllers.md)) |
 | `--colourblind off\|protanopia\|deuteranopia\|tritanopia` | a colour-vision aid for the HUD colours |
 | `--subtitles` | show radio calls as text so they can be read as well as heard |
+| `--subtitle-size auto\|normal`, `--subtitle-position bottom\|top` | subtitle look: `auto` (default) is large when the line fits and wraps longer lines at the smaller size, `normal` always uses the smaller size; `bottom` (default) or `top` of the picture. Short messages such as the screenshot note use the other edge, so the two never overlap (settings menu: Video, applied at once) |
+| `--screenshot-note yes\|no` | the brief on-screen message after a screenshot (default `yes`; settings menu: Video) |
 
 Any option the app does not recognise (for example `--help`) prints a usage
 summary. Diagnostic options not in the table: `--log FILE` (the machine log, ending with the final state hash),
@@ -357,7 +363,7 @@ Host keys (chosen so as not to collide with the game's):
 | ` (tilde) | the menu: two tabs, Settings and Keys; pauses the game. Tab switches tab, ` or Esc closes it |
 | Alt+Enter | toggle fullscreen |
 | Ctrl+Alt+P | pause / resume |
-| Tab or Ctrl+Alt+C | screenshot in live play (Tab with the menu closed): a PNG named `OpenNighthawk YYYY-MM-DD HH-MM-SS.png` in your Pictures folder, in `OpenNighthawk` (change it with `--screenshots DIR`, the `screenshots` ini key or Settings, Folders), with a brief on-screen message naming the file; a second picture in the same second gets ` (2)`. In a replay, Tab saves `screenshots/<session>-clock<flight clock>.bmp` beside `sessions` so the picture names the flight and moment, unless a screenshots folder is given |
+| Tab or Ctrl+Alt+C | screenshot in live play (Tab with the menu closed): a PNG named `OpenNighthawk YYYY-MM-DD HH-MM-SS.png` in your Pictures folder, in `OpenNighthawk` (change it with `--screenshots DIR`, the `screenshots` ini key or Settings, Folders), with a brief on-screen message naming the file (turn it off with `--screenshot-note no`); a second picture in the same second gets ` (2)`. In a replay, Tab saves `screenshots/<session>-clock<flight clock>.bmp` beside `sessions` so the picture names the flight and moment, unless a screenshots folder is given |
 | G, digits, Enter (watching a replay) | jump to that second |
 | + / - / 0 (watching a replay) | faster / slower / normal speed |
 | ] / [ (watching a replay) | jump 30 seconds on / back |
@@ -367,18 +373,21 @@ Host keys (chosen so as not to collide with the game's):
 Esc is the game's own (it cancels the Alt+Q quit dialog in flight, skips the title animation, cancels a text entry), so it
 only does anything in the menu while the menu is open. `Ctrl+Alt+S` and `Ctrl+Alt+K` still open the menu on the Settings and Keys tabs.
 
-**Changing keys.** Choose *Remap a key...*, select a physical key, then select what it should send to the game. All 101 supported
-game keys are listed; changed mappings appear in blue. Backspace restores one key, and Page Up/Down or Home/End moves through the list.
-Assignments are live and saved immediately; *Clear key remaps* removes them all. The Keys tab lists the game's default commands.
+**Changing keys.** On the Keys tab, move to a command's row, press Enter, then press the new key (Escape cancels). The keys swap,
+so no two keys do the same thing; changed rows show the new key in blue, and Backspace restores a row's default. A controller button
+or joystick control pressed instead of a key is bound to that row. Assignments are live and saved immediately; *Reset all settings
+to default* clears them.
 
 **Settings pages.** Video, Audio and Advanced pages group the picture controls, the sound controls and the machine/simulation controls. Nondefault values are blue;
 each setting has a description. *Reset all settings to default* takes effect when you Save and keeps game/sound folders.
 See the [settings guide](docs/settings.md) for restart, reset and key-mapping behavior.
 
-**Controllers and joysticks.** In the same menu: *Stick dead zone %*, *Invert stick X / Y*, *Fire 1 button* and *Fire 2 button* (0 south,
-1 east, 2 west, 3 north, in SDL's gamepad order), and *Controller button as key...* (press a controller button, then the key it should act
-as; *Clear controller keys* empties the list). The same in `f117a.ini`: `pad-deadzone`, `pad-invert-x`, `pad-invert-y`, `pad-fire1`,
-`pad-fire2`, `pad-keys = 2:G,3:Left Shift`.
+**Controllers, joysticks and HOTAS.** Settings, then *Controls*: *Joystick* (auto, yes or no: SETUP's question, answered
+and calibrated for you), *Arrow keys fly*, the gamepad's dead zone, inversion and fire buttons, and press-to-bind rows for the
+stick axes, a throttle lever, the fire buttons, gear, flaps and brake switches (toe brakes too) and any control as a key. Any
+number of devices, plugged in or out while the game runs. On the Keys tab, a controller button or joystick control can be
+pressed instead of a key. See [controllers.md](docs/controllers.md) for how the throttle and switches drive the game's own
+keys, and the `f117a.ini` names (`joystick`, `joy-throttle`, `joy-switches`, `joy-keys` and the `pad-` settings).
 
 ### Settings file
 

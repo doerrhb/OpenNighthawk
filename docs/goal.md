@@ -8,15 +8,13 @@ Preserve DOS F-117A Nighthawk Stealth Fighter 2.0 in a lockstep-verified Windows
 
 Start at the stopping point in [handoff.md](../handoff.md), which keeps tasks, settings and evidence; reconcile dated notes with code.
 
-**Renderer gate green.** `gate_20261207_r39_final` (`F117_FLAT_UNSCALE=0`) passed alone (`GATE-PASS`, `ABB61D00...`); `34/34` ONTests & PresentMon `frozen\` match. See [renderer-audit.md](renderer-audit.md) for `F117_FLAT_UNSCALE` and A3 traces.
+**Renderer gate green.** Build `3FB2D7B7...` passed `gate_20261207_mtn_map_arcs` (`dd47aec12ff0547b`, `805/805 + 57/57` CTests, `func_lockstep` `2,600` routines / `5,615,865` states / `0` mismatching, `12/12` host acceptance, `0` live CPU/GPU diffs, and `12/12` guard streams byte-identical after LF restore + 127-row R70 proof); `ONTests` & PresentMon `frozen/` match.
+
+**7 Dec sign-off and release.** Owner closed `R41`, `R50`, `R53`, `R70`, `R75`, `R76`, `R90` and the `busy` flicker fix. Host-only fixes since the gate: GPU CRT black screen (R91), wrapped screenshot note and subtitles with menu settings (R92). Released as `v2026.12.07-2` (the morning `v2026.12.07` predates these fixes).
 
 **Other open rows** in [owner-issues.md](owner-issues.md), adding no cost 4K/60 cannot carry. Prove each by "Picture correctness" and run `private/step6/gate.sh` alone. Review clips are headless.
 
-**R70 & R70/busy review.** R70 warning interpolation clips and the `busy` green-terrain comparison (`20261206-busy-green-terrain-flicker-before-after.png`) await owner review ([motion audit](renderer-motion-audit.md#r70-cockpit-map-warning-strokes)).
-
-**Replay checks.** R88 takes held IRQ0 at a device event. Build `ABB61D00...` passed `805/805 + 57/57` CTests, `63/63` route pairs, and `func_lockstep` (2,600 routines, 5,615,865 states, 0 mismatches). See [parity audit](parity-audit.md) and [sound-code proof](sound-code-proof.md).
-
-**Remastered 4K/60.** Fixed the startup composed spike (hoisted `s2_start_hold`, async `s2_pair_launch()`, `32/36 MB` HW pre-alloc, `gpu_compose_warmup_pass()`), `airair` `4G`/`7G` `HW_SEGS` overflow (dynamic `vec seg` + NDC cull), and `busy` banked-terrain flicker (`F117_FLAT_UNSCALE=1`). Hidden 7-flight runs (`0` self-caused `> 33 ms`) and `24/24` 4K captures pass. **R39 stays open** awaiting elevated PresentMon confirmation ([GPU compositor audit](gpu-compositor.md)).
+**Remastered 4K/60+ (R39 closed, owner 7 Dec).** Quiet PresentMon `-Mode quick` on `84385B8B...` (`bg 1.67–2.54%`) qualified all 4 flights on try #1 (`0` drops across `113,689` frames, `0` multi-frame stalls outside Tab readbacks, `1` mid-flight `33.3 ms` miss in 32 min, `MsGPUActive` post-5s `p50 6.41–6.61 / p99 6.83–6.98 ms`); post-R90 `airair` `5.5–6.0 G` unsynced 4K `max 16.25 ms` (`0 >16.7`). Owner waived the 42-run visible matrix and 0.16 s 3D-entry ticks and closed **R39** ([GPU compositor audit](gpu-compositor.md)).
 
 **Baseline.** The DOS loop and Phase 1 translation are established; their parity gates are regression checks.
 
@@ -42,7 +40,7 @@ Use the [roadmap](roadmap.md) and topic records for the full inventory. Use `py 
 
 - Read the code, capture a baseline, and change one cause at a time. Exercise normal input, including SETUP answers, in end-to-end checks. Diagnose slow frames with `F117_SLOW_FRAME_TRACE` and `F117_WORKER_TIMING`. Prefer removing measured work to moving cost or latency between frames.
 - Do not waste wall time. Iterate on hidden runs skipped to the moment, run independent checks side by side, overlap builds with long jobs and reuse evidence. Run timing alone; take the owner's screen only for visible timing that counts, and say so first.
-- Build from PowerShell with `cmd.exe /c ".\tools\build.cmd"`. Keep captures on the scratch drive in fresh folders with isolated saves. Run long jobs in the background with a watcher. Check for leftover processes and stop only the PIDs identified as part of the run.
+- Build from PowerShell with `cmd.exe /c ".\tools\build.cmd"`. Keep C: tidy: put scratch work, captures and archives on D: in fresh folders with isolated saves; delete them when done. Run long jobs in the background with a watcher. Check for leftover processes and stop only the PIDs identified as part of the run.
 - Keep [README.md](../README.md) up to date with every change a player or a builder would notice.
 - Record verified findings in the relevant audit, update owner-visible issue status, and keep the current handoff actionable. Record builds, inputs, commands, measurements and what remains unverified. Use `py tools/progress.py --title` for commit prefixes. Stage explicit paths, verify the staged diff, preserve owner edits, and commit and push verified changes under the owner's identity without AI attribution.
 - Bring picture comparisons to the owner before changing visual defaults. Release only with explicit owner approval, always packaged properly for RecompLauncher via `tools/package-source.py` with a valid root `recomplauncher.json` checked against the RecompLauncher JSON Schema.
