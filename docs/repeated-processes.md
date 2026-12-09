@@ -768,6 +768,26 @@ picture checksums and the end-of-run machine hash as guards: [gpu-compositor.md]
 
 ## Phase 2 proofs (matched routines)
 
+**P2v4 and the lockstep harness (8 December 2026).** A matched routine counts only while it passes `func_lockstep` at every gate
+seed (the default, `0xC0FFEE` and the HEAD-hash seed), so a seed that finds a mismatch puts the routine in
+`docs/p2v4-failures.tsv` until it is fixed (`py tools/progress.py` prints the list). Before blaming a body, trace the state:
+`F117_LOCKSTEP_TRACE_STATE=N func_lockstep --verbose --only MODULE:IP --seed S` prints each side's registers, the routine's
+code bytes at the state's start and after each fixture chunk, and every original instruction with its flags; the mismatch
+report names the state (`state N:`). Two harness faults looked like body faults on 8 Dec: a fixture write into a routine's own
+code (a data or stack segment equal to CS) went to the saved baseline and reached every later state, so the harness now puts
+each routine's 0x600-byte code window back as loaded at every state (END 55DB, START 8691, PLAYER 026B:01B7; the note
+`began with the routine's code window put back` counts it, and it also removed thousands of spurious "code written" skips);
+and a fixture cell that fell on the routine's own instruction (VGAME 1377:005E). A coverage floor ("fixtures reached too little")
+at one seed means a fixture value was constant across the run (SETUP 1429's argument): vary it per state.
+`F117_LOCKSTEP_NO_CODE_RESTORE=1` turns the restore off (the harness as it was before 8 Dec) and the state trace then lists every byte of the
+routine's window that differs from the loaded image, so a suspected fixture write into code can be shown, not inferred.
+
+**Census inputs, fresh (8 Dec 2026).** `progress.py --census` needs a named-cover directory that covers every matched routine and a route-cover
+directory of interpreter captures; stored ones from earlier batches are incremental and fail with "named coverage lacks N matched routines".
+Both are cheap to remake together with a lockstep re-run: shard `func_lockstep --states 4000 --seed S --shard K/N` with its own
+`F117_NAMED_COVER=FILE` per shard (one file per process: they append), and run every route session once on the interpreter with
+`--coverage` (`build_recomp.session_groups`, `headless("interp", ...)`; a fresh file per session, since coverage appends).
+
 **Process.** Each proof uses its own `D:/f117-gate/p2-*` directory and
 `py D:/f117-gate/kit/kit.py DIR` with `init`, `build`, `lock`, `seeds`,
 `mutations`, `checkpoints`, `verdict` and `integrate` (`defines` prints the

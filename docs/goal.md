@@ -8,7 +8,7 @@ Preserve DOS F-117A Nighthawk Stealth Fighter 2.0 in a lockstep-verified Windows
 
 Start at the stopping point in [handoff.md](../handoff.md), which keeps tasks, settings and evidence; reconcile dated notes with code.
 
-**Current (8 Dec).** Released `v2026.12.08`: HOTAS support (R94, needs testers' hardware), R93, and the 8 Dec audit (unused switches and dead code removed). Its checks: `864/864` CTests, statehash `dd47aec12ff0547b`, renderer gate pass, all 63 routes IDENTICAL, `func_lockstep` `0` mismatching at the default seed. Open: four routines mismatch at seeds `0xC0FFEE` and `0xb55501e20ab6` (predate the audit; handoff); the A3 scan spots (handoff). R93 and R94 await the owner.
+**Current (8 Dec).** Released `v2026.12.08`: HOTAS support (R94, needs testers' hardware), R93, and the 8 Dec audit (unused switches and dead code removed). Its checks: `864/864` CTests, statehash `dd47aec12ff0547b`, renderer gate pass, all 63 routes IDENTICAL, `func_lockstep` `0` mismatching at the default seed. P2v4 (owner, 8 Dec) adds the lockstep at every gate seed and is 100%; open: the A3 scan spots (handoff). R93 and R94 await the owner.
 
 **Other open rows** in [owner-issues.md](owner-issues.md), adding no cost 4K/60 cannot carry. Prove each by "Picture correctness" and run `private/step6/gate.sh` alone. Review clips are headless.
 
@@ -38,7 +38,7 @@ Use the [roadmap](roadmap.md) and topic records for the full inventory. Use `py 
 
 - Read the code, capture a baseline, and change one cause at a time. Exercise normal input, including SETUP answers, in end-to-end checks. Diagnose slow frames with `F117_SLOW_FRAME_TRACE` and `F117_WORKER_TIMING`. Prefer removing measured work to moving cost or latency between frames.
 - Do not waste wall time. Iterate on hidden runs skipped to the moment, run independent checks side by side, overlap builds with long jobs and reuse evidence. Run timing alone; take the owner's screen only for visible timing that counts, and say so first.
-- Build from PowerShell with `cmd.exe /c ".\tools\build.cmd"`. Keep C: tidy: put scratch work, captures and archives on D: in fresh folders with isolated saves; delete them when done. Run long jobs in the background with a watcher. Check for leftover processes and stop only the PIDs identified as part of the run.
+- Build from PowerShell with `cmd.exe /c ".\tools\build.cmd"`. Keep C: tidy: put scratch work, captures and archives in fresh folders under `D:/F117A-Scratch-Files` with isolated saves (C: where speed matters), and delete them when done. Run long jobs in the background with a watcher. Check for leftover processes and stop only the PIDs identified as part of the run.
 - Keep [README.md](../README.md) up to date with every change a player or a builder would notice.
 - Record verified findings in the relevant audit, update owner-visible issue status, and keep the current handoff actionable. Record builds, inputs, commands, measurements and what remains unverified. Use `py tools/progress.py --title` for commit prefixes. Stage explicit paths, verify the staged diff, preserve owner edits, and commit and push verified changes under the owner's identity without AI attribution.
 - Bring picture comparisons to the owner before changing visual defaults. Release only with explicit owner approval, always packaged properly for RecompLauncher via `tools/package-source.py` with a valid root `recomplauncher.json` checked against the RecompLauncher JSON Schema.
