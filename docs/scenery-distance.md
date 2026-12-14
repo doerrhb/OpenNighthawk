@@ -38,7 +38,11 @@ nine cells per ring as always):
    *template* of the game's pose state (`DS:7B28 .. 7DA0`). Every later object of that model patches only what depends on its place: the position words, the
    eye (the position negated, and for a model with one base part also through the part's matrix, `1452:021B`), the 32-bit translation (`1452:0330`) and the
    darkening byte; then the renderer builds the primitives (`remaster_scene_add`) exactly as it does for the game's own placements. Models with two or
-   more parts, with shared vertices, or in orthographic views keep the game's own placement (about 3 to 4 percent of objects).
+   more parts (R101, 10 Dec) have templates of their own, kept by the detail level the game picks by depth: each further part's translation is the base's
+   plus the template's constant difference (`120A:043C`) and its eye the base eye less the part's pivot through its own rotation (`1452:021B`); a template
+   holds while each part's angle word (`[7D4E]` table) is unchanged, so a turning radar goes back to the game when it has turned. Every far object,
+   these and the game-placed ones, has R47's darkening by its true depth (owner, 10 Dec; `F117_FAR_FADE_ALL=0`: the game's own for them). Models with shared vertices or in orthographic views keep the
+   game's own placement. Details and checks: [gpu-compositor.md](gpu-compositor.md), last section.
 
 The game's placement of an extra object also skips its own face drawing (the renderer draws the model from its geometry): zero differing pixels over three
 runway moments (3 Nov).
@@ -441,7 +445,7 @@ Not done: a settings-menu row for it (the owner's request was an independent ter
 
 ## Terrain dots setting and native options default-on (4 November 2026)
 
-**Terrain dots** (`dot-distance` in f117a.ini, `--dot-distance original|near|far|maximum`, Video settings, applied at once; default original): how many coarser
+**Terrain dots** (`dot-distance` in f117a.ini, `--dot-distance original|near|far|maximum`, World detail page of the settings menu, applied at once; default original): how many coarser
 levels beyond its own ring an object's dark dots are drawn (0, 1, 2, 3). Draw distance still decides lights and buildings. At the owner's capture clock (session
 20261104-134053, 7,160,7xx,xxx, Maximum) the default draws no specks, `maximum` brings them back (1,356 pixels differ between them; the shots are a fraction
 of a frame apart, so a few dozen more differ from motion). The dark threshold (every channel under 80) is a first choice the owner has not reviewed.
@@ -533,9 +537,15 @@ open question (a per-copy count of model 37 primitives by source has not been ta
 Also tried, no effect on the picture or the counts (81, 51, 10, 20 for models 37, 39, 40, 44; total 494): setting the drawing-flag words `[C070]` and `[C06E]` from `[98A4]` before each guest placement, as the game's walk does
 before each entry (`F117_NATIVE_C06E=1`, experiment). Remaining unexamined for the own-cell deferring objects: the per-copy count of their primitives by source, and the deferred list's contents at the moment the game draws it.
 
+## The Exact order, fast (10 December 2026)
+
+Exact is no longer a `qsort` call: `src/present/farsort.h` is the Universal CRT's own quicksort run on 16-byte {key, index} records with the comparison inlined, which moves tied picks exactly as `qsort`
+does (the algorithm sees only comparison results). 0.75 ms for 23,000 picks against 1.9. Unit test `present_far_sort` compares it with the platform's `qsort` on 5,808 tie-heavy arrays, the game checks it
+once before its first use and falls back to `qsort` on a platform where they differ, and the render copy's fingerprints over 1,527 copies are identical (`F117_COPY_FP`). Fast (radix) stays as it was.
+
 ## Far object order setting (4 November 2026)
 
-Video settings row "Far object order" (`pick-order` in f117a.ini, `--pick-order exact|fast`), default Exact. Exact is the qsort of the far-scenery picks every picture comparison was made
+World detail row "Far object order" (`pick-order` in f117a.ini, `--pick-order exact|fast`), default Exact. Exact is the qsort of the far-scenery picks every picture comparison was made
 against; Fast is the stable radix sort (formerly only `F117_PICK_RADIX=1`), which orders objects tied on distance by their listing order. Neither is proven to be the original's tie order.
 Runway replay, 1080p Maximum, hidden window, CPU compositor, work per frame (`cost_ns`) over 901 frames:
 
@@ -550,7 +560,7 @@ Fast lowers the mean by about 0.8 ms; the p95 moves run to run by more than that
 
 ## The choosing on several threads (5 November 2026)
 
-Step 2 above (the level and the cull, `far_choose_row` in `rerun.c`) runs one row of cells per job on a pool of its own (`F117_CHOOSE_THREADS`, default 4; 1 turns it off), each job writing its own list, the lists
+Step 2 above (the level and the cull, `far_choose_row` in `rerun.c`) runs one row of cells per job on a pool of its own (`F117_CHOOSE_THREADS`, default 8 with 16 or more logical cores on a large picture, else 4 (10 Dec 2026); 1 turns it off), each job writing its own list, the lists
 joined in row order. The pick list, and `qsort`'s result on it, are therefore the same as the single loop's: 901 of 901 composed-image checksums identical at Near, Far and Maximum, and the end-of-run machine hash
 identical. `F117_FAR_WHY`, `F117_CULL_WHY` and `F117_NATIVE_FORCE_BASE` keep the choosing on one thread (they print or count while choosing). The placing (step 4) stays on one thread: it patches the machine's
 template area and uses a scene reader with caches, so threading it needs private copies per thread. Timings and guards: [gpu-compositor.md](gpu-compositor.md), last section.

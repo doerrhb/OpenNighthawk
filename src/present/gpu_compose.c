@@ -31,7 +31,7 @@ typedef struct { double x, y, iz; } sv;
 
 typedef struct { SDL_GPUBuffer *buf; Uint32 cap; } gbuf;
 typedef struct { size_t first, count; int kind; } hw_seg_t;
-enum { HK_POLY, HK_LINE, HK_ZRESET, HK_AND, HK_OR, HK_STIP, HK_DOT, HK_GROUND, HK_GROUND_TIE, HK_UNDER, HK_OBJ, HK_GROUND_OBJ, HK_LINE_GROUND, HK_POINT, HK_EDGE_UNDER, HK_EDGE_NEAR, HK_EDGE_LAST, HK_EDGE_LAST_GROUND, HK_N };   /* HK_OBJ: a polygon of an object (owner not 0, not ground): stencil bit 2 marks it; HK_GROUND_OBJ: ground over such a pixel */
+enum { HK_POLY, HK_LINE, HK_ZRESET, HK_AND, HK_OR, HK_STIP, HK_DOT, HK_GROUND, HK_GROUND_TIE, HK_UNDER, HK_OBJ, HK_GROUND_OBJ, HK_LINE_GROUND, HK_POINT, HK_EDGE_UNDER, HK_EDGE_NEAR, HK_EDGE_LAST, HK_EDGE_LAST_GROUND, HK_N, HK_FAR };   /* HK_OBJ: a polygon of an object (owner not 0, not ground): stencil bit 2 marks it; HK_GROUND_OBJ: ground over such a pixel */
 
 typedef struct {
     float a1, b1, a2, b2, ciz, diz1, diz2;
@@ -73,6 +73,7 @@ typedef struct {
 #ifdef F117_GPU_TIMESTAMPS
     void *profile;
     FILE *profile_log;
+    uint64_t profile_frame;
     int profile_pending, profile_failed;   /* 1 recording, 2 submitted and ready to read after its fence */
 #endif
     int begun, hw_used, hw_resolved, hw_exported; /* gpu_compose_begin has run and gpu_compose_finish has not; HW path state */
@@ -88,8 +89,8 @@ typedef struct {
     Uint64 t_begin;
     struct {                                /* the hardware-rasterised path's (F117_HW_RASTER) per-set resources */
         SDL_GPUTexture *pt[4], *tout, *tpal, *dpt, *edge[2], *surf; int w, h, edge_dirty;
-        SDL_GPUBuffer *vb; Uint32 vcap;
-        SDL_GPUTransferBuffer *up; Uint32 upcap;
+        SDL_GPUBuffer *vb, *far_vtx_vb, *far_inst_vb; Uint32 vcap, far_vtx_cap, far_inst_cap;
+        SDL_GPUTransferBuffer *up, *far_up; Uint32 upcap, far_up_cap;
         vec v, seg;
         hw_chunk ch[HW_CHUNKS];
     } hw;
@@ -98,7 +99,7 @@ typedef struct {
 
 struct gpu_compose {
     char shader_dir[512];
-    struct { int tried, ok, point_instances; SDL_GPUGraphicsPipeline *pipe[HK_N], *rpipe; SDL_GPUComputePipeline *pexport, *preplace_tex; SDL_GPUSampler *smp; } hw;
+    struct { int tried, ok, point_instances; SDL_GPUGraphicsPipeline *pipe[HK_N], *rpipe, *far_pipe; SDL_GPUComputePipeline *pexport, *preplace_tex; SDL_GPUSampler *smp; } hw;
     SDL_GPUDevice *dev;
     SDL_GPUComputePipeline *p_bands, *p_polys, *p_strokes, *p_replace, *p_present, *p_hud;
     int own_device;
@@ -108,6 +109,7 @@ struct gpu_compose {
     SDL_GPUTransferBuffer *tgt_down;
     SDL_GPUFence *warmup_fence;
     int warmup_done;
+    int first_submitted;
     gset set[GSETS];
     Uint32 pix_cap;
     int said;
@@ -157,7 +159,7 @@ static void profile_init(gpu_compose *g)
             fprintf(stderr, "[gpu-timestamp] query resources or output unavailable on set %d\n", i);
             break;
         }
-        fprintf(s->profile_log, "from,to,gpu_ms\n");
+        fputs(getenv("F117_FRAME_TIMING") ? "from,to,gpu_ms,frame,gap_before_ms,start_ms\n" : "from,to,gpu_ms\n", s->profile_log);
     }
 #else
     (void)g;
@@ -189,7 +191,7 @@ static void profile_resolve(gpu_compose *g, SDL_GPUCommandBuffer *cb)
 static void profile_read(gset *s)
 {
     if (!s->profile || s->profile_pending != 2) return;
-    if (s->profile_failed || !f117_timestamp_read_after_fence(s->profile, s->profile_log)) {
+    if (s->profile_failed || !f117_timestamp_read_after_fence(s->profile, s->profile_log, s->profile_frame)) {
         fprintf(stderr, "[gpu-timestamp] invalid sample; profiling disabled for this set\n");
         f117_timestamp_destroy(s->profile); s->profile = NULL;
     }
@@ -281,9 +283,31 @@ gpu_compose *gpu_compose_create_on(SDL_GPUDevice *device, const char *shader_dir
     return device ? compose_new(device, shader_dir, 0) : NULL;
 }
 
+static F117_TLS uint64_t g_timing_frame, g_max_poll_ns, g_poll_ns, g_cleanup_ns, g_readback_ns;
+static F117_TLS double g_fence_wait_ms;   /* the last lazy_fence_wait's time on this thread (worker timing, R101) */
+void gpu_compose_timing_frame(uint64_t id)
+{
+    g_timing_frame = id;
+    g_max_poll_ns = g_poll_ns = g_cleanup_ns = g_readback_ns = 0;
+    g_fence_wait_ms = 0;
+}
+uint64_t gpu_compose_poll_ns(void) { return g_poll_ns; }
+uint64_t gpu_compose_cleanup_ns(void) { return g_cleanup_ns; }
+uint64_t gpu_compose_readback_ns(void) { return g_readback_ns; }
+uint64_t gpu_compose_max_poll_ns(void) { return g_max_poll_ns; }
+double gpu_compose_fence_wait_ms(void) { return g_fence_wait_ms; }
+static void lazy_fence_wait_impl(gpu_compose *g);
 static void lazy_fence_wait(gpu_compose *g)
 {
+    const Uint64 t0 = SDL_GetTicksNS();
+    g_max_poll_ns = g_poll_ns = g_cleanup_ns = g_readback_ns = 0;
+    lazy_fence_wait_impl(g);
+    g_fence_wait_ms = (double)(SDL_GetTicksNS() - t0 - g_cleanup_ns - g_readback_ns) / 1e6;
+}
+static void lazy_fence_wait_impl(gpu_compose *g)
+{
     if (!GS(g)->lazy_fence) return;
+    const Uint64 poll_start = g_timing_frame ? SDL_GetTicksNS() : 0;
     static int poll_on = -1;
     if (poll_on < 0) { const char *e = getenv("F117_GPU_FENCE_POLL"); poll_on = !(e && atoi(e) == 0); }
     if (poll_on) {
@@ -293,20 +317,52 @@ static void lazy_fence_wait(gpu_compose *g)
         const Uint64 t0 = SDL_GetTicksNS();
         while (!SDL_QueryGPUFence(g->dev, GS(g)->lazy_fence)) {
             if (SDL_GetTicksNS() - t0 > 500000000ull) break;
+            const Uint64 before = g_timing_frame ? SDL_GetTicksNS() : 0;
             SDL_DelayNS(250000);
+            if (g_timing_frame) {
+                const Uint64 elapsed = SDL_GetTicksNS() - before;
+                if (elapsed > g_max_poll_ns) g_max_poll_ns = elapsed;
+            }
         }
     }
+    if (g_timing_frame) g_poll_ns = SDL_GetTicksNS() - poll_start;
     SDL_WaitForGPUFences(g->dev, true, &GS(g)->lazy_fence, 1);
+    const Uint64 cleanup = g_timing_frame ? SDL_GetTicksNS() : 0;
     SDL_ReleaseGPUFence(g->dev, GS(g)->lazy_fence);
     GS(g)->lazy_fence = NULL;
+    if (g_timing_frame) g_cleanup_ns = SDL_GetTicksNS() - cleanup;
 #ifdef F117_GPU_TIMESTAMPS
     profile_read(GS(g));
+    if (g_timing_frame) g_readback_ns = SDL_GetTicksNS() - cleanup - g_cleanup_ns;
 #endif
 }
 
 static void setup_pool_shutdown(void);
 static void faces_thread_shutdown(gpu_compose *g);
 static int faces_start_chunks(gpu_compose *g);
+
+void gpu_compose_finish_profile(gpu_compose *g)
+{
+#ifdef F117_GPU_TIMESTAMPS
+    if (!g || !g->set[0].profile_log) return;
+    SDL_WaitForGPUIdle(g->dev);
+    for (int i = 0; i < GSETS; i++) {
+        gset *s = &g->set[i];
+        profile_read(s);
+        f117_timestamp_destroy(s->profile);
+        s->profile = NULL;
+        if (s->profile_log) fclose(s->profile_log);
+        s->profile_log = NULL;
+    }
+#else
+    (void)g;
+#endif
+}
+
+int gpu_compose_can_instance(const gpu_compose *g)
+{
+    return g && g->hw.ok && g->hw.far_pipe;
+}
 
 void gpu_compose_destroy(gpu_compose *g)
 {
@@ -316,14 +372,7 @@ void gpu_compose_destroy(gpu_compose *g)
         for (int si = 0; si < 2; si++) if (g->set[si].lazy_fence) { SDL_ReleaseGPUFence(g->dev, g->set[si].lazy_fence); g->set[si].lazy_fence = NULL; }
         if (g->warmup_fence) { SDL_ReleaseGPUFence(g->dev, g->warmup_fence); g->warmup_fence = NULL; }
     }
-#ifdef F117_GPU_TIMESTAMPS
-    for (int i = 0; i < GSETS; i++) {
-        gset *s = &g->set[i];
-        profile_read(s);
-        f117_timestamp_destroy(s->profile);
-        if (s->profile_log) fclose(s->profile_log);
-    }
-#endif
+    gpu_compose_finish_profile(g);
     if (g->dev) {
         for (int si = 0; si < 2; si++) {
             gset *q = &g->set[si];
@@ -339,6 +388,8 @@ void gpu_compose_destroy(gpu_compose *g)
             if (q->hw.dpt) SDL_ReleaseGPUTexture(g->dev, q->hw.dpt);
             for (int e = 0; e < 2; e++) if (q->hw.edge[e]) SDL_ReleaseGPUTexture(g->dev, q->hw.edge[e]);
             if (q->hw.surf) SDL_ReleaseGPUTexture(g->dev, q->hw.surf);
+            if (q->hw.far_vtx_vb) SDL_ReleaseGPUBuffer(g->dev, q->hw.far_vtx_vb);
+            if (q->hw.far_inst_vb) SDL_ReleaseGPUBuffer(g->dev, q->hw.far_inst_vb);
             if (q->hw.vb) SDL_ReleaseGPUBuffer(g->dev, q->hw.vb);
             if (q->hw.up) SDL_ReleaseGPUTransferBuffer(g->dev, q->hw.up);
             free(q->hw.v.p);
@@ -350,6 +401,7 @@ void gpu_compose_destroy(gpu_compose *g)
             }
         }
         for (int k = 0; k < HK_N; k++) if (g->hw.pipe[k]) SDL_ReleaseGPUGraphicsPipeline(g->dev, g->hw.pipe[k]);
+        if (g->hw.far_pipe) SDL_ReleaseGPUGraphicsPipeline(g->dev, g->hw.far_pipe);
         if (g->hw.rpipe) SDL_ReleaseGPUGraphicsPipeline(g->dev, g->hw.rpipe);
         if (g->hw.pexport) SDL_ReleaseGPUComputePipeline(g->dev, g->hw.pexport);
         if (g->hw.preplace_tex) SDL_ReleaseGPUComputePipeline(g->dev, g->hw.preplace_tex);
@@ -935,6 +987,7 @@ static int setup_threads(void)
 {
     if (g_setup_threads >= 0) return g_setup_threads;
     int n = SDL_GetNumLogicalCPUCores() / 2; if (n > 8) n = 8; if (n < 1) n = 1;
+    { const char *e = getenv("F117_SETUP_THREADS"); if (e && atoi(e) >= 1 && atoi(e) <= 8) n = atoi(e); }   /* (R101: the pools together oversubscribe 16 cores) */
     if (getenv("F117_BIN_CHECK")) n = 1;      /* the check modes keep static counters */
     g_setup_threads = n;
     return n;
@@ -1418,7 +1471,8 @@ static SDL_GPUShader *hw_shader(SDL_GPUDevice *d, const char *dir, const char *n
     size_t sz = 0; void *code = SDL_LoadFile(path, &sz);
     if (!code) return NULL;
     SDL_GPUShaderCreateInfo ci; memset(&ci, 0, sizeof ci);
-    ci.code = (const Uint8 *)code; ci.code_size = sz; ci.entrypoint = entry; ci.format = SDL_GPU_SHADERFORMAT_DXIL; ci.stage = st; ci.num_samplers = samplers;
+    ci.code = (const Uint8 *)code; ci.code_size = sz; ci.entrypoint = entry; ci.format = SDL_GPU_SHADERFORMAT_DXIL; ci.stage = st; if (st == SDL_GPU_SHADERSTAGE_VERTEX) ci.num_uniform_buffers = samplers;
+    else ci.num_samplers = samplers;
     SDL_GPUShader *s = SDL_CreateGPUShader(d, &ci);
     SDL_free(code);
     return s;
@@ -1577,6 +1631,46 @@ static int hw_init(gpu_compose *g)
     if (ground_obj_vs) SDL_ReleaseGPUShader(d, ground_obj_vs);
     if (edge_ps) SDL_ReleaseGPUShader(d, edge_ps);
     if (point_ps) SDL_ReleaseGPUShader(d, point_ps);
+    {   /* Opt-in GPU far-scenery instancing pipeline (F117_GPU_FAR_INST=1, Step 3): reuses ps(VOut i) and 5-target depth/stencil state. */
+        SDL_GPUShader *far_vs = hw_shader(d, dir, "gpu_hw_far_vs.dxil", SDL_GPU_SHADERSTAGE_VERTEX, "far_inst_vs", 1);
+        if (far_vs) {
+            SDL_GPUColorTargetDescription ct[5];
+            for (int j = 0; j < 4; j++) ct[j] = hw_target(FC, HB_OVR);
+            ct[4] = hw_target(SDL_GPU_TEXTUREFORMAT_R32G32_UINT, HB_OVR);
+            SDL_GPUVertexBufferDescription fvb[2] = {
+                { 0, sizeof(gpu_far_vtx), SDL_GPU_VERTEXINPUTRATE_VERTEX, 0 },
+                { 1, sizeof(gpu_far_inst), SDL_GPU_VERTEXINPUTRATE_INSTANCE, 0 },
+            };
+            SDL_GPUVertexAttribute fat[7] = {
+                { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(gpu_far_vtx, lx) },
+                { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT,   offsetof(gpu_far_vtx, mesh_item) },
+                { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT,   offsetof(gpu_far_vtx, idx_bias) },
+                { 3, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT3, offsetof(gpu_far_inst, ox) },
+                { 4, 1, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT,  offsetof(gpu_far_inst, scale) },
+                { 5, 1, SDL_GPU_VERTEXELEMENTFORMAT_UINT,   offsetof(gpu_far_inst, own) },
+                { 6, 1, SDL_GPU_VERTEXELEMENTFORMAT_UINT,   offsetof(gpu_far_inst, tag) },
+            };
+            SDL_GPUGraphicsPipelineCreateInfo pi; memset(&pi, 0, sizeof pi);
+            pi.vertex_shader = far_vs; pi.fragment_shader = ps;
+            pi.vertex_input_state.vertex_buffer_descriptions = fvb; pi.vertex_input_state.num_vertex_buffers = 2;
+            pi.vertex_input_state.vertex_attributes = fat; pi.vertex_input_state.num_vertex_attributes = 7;
+            pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+            pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL; pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE; pi.rasterizer_state.enable_depth_clip = false;
+            pi.multisample_state.sample_count = SDL_GPU_SAMPLECOUNT_1;
+            pi.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_GREATER_OR_EQUAL;
+            pi.depth_stencil_state.enable_depth_test = true;
+            pi.depth_stencil_state.enable_depth_write = true;
+            SDL_GPUStencilOpState so; memset(&so, 0, sizeof so);
+            so.fail_op = SDL_GPU_STENCILOP_KEEP; so.depth_fail_op = SDL_GPU_STENCILOP_KEEP; so.pass_op = SDL_GPU_STENCILOP_REPLACE;
+            so.compare_op = SDL_GPU_COMPAREOP_ALWAYS;
+            pi.depth_stencil_state.enable_stencil_test = true; pi.depth_stencil_state.front_stencil_state = so; pi.depth_stencil_state.back_stencil_state = so;
+            pi.depth_stencil_state.compare_mask = 7; pi.depth_stencil_state.write_mask = 7;
+            pi.target_info.color_target_descriptions = ct; pi.target_info.num_color_targets = hw_stroke_depth() ? 5 : 4;
+            pi.target_info.depth_stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT; pi.target_info.has_depth_stencil_target = true;
+            g->hw.far_pipe = SDL_CreateGPUGraphicsPipeline(d, &pi);
+            SDL_ReleaseGPUShader(d, far_vs);
+        }
+    }
     {
         SDL_GPUColorTargetDescription ct = hw_target(FC, HB_OVR);
         SDL_GPUGraphicsPipelineCreateInfo pi; memset(&pi, 0, sizeof pi);
@@ -1621,6 +1715,7 @@ static int hw_push(vec *v, float x, float y, float d, uint32_t col, uint32_t idx
 static int hw_ensure_tex(gpu_compose *g, gset *s, int w, int h)
 {
     if (s->hw.w == w && s->hw.h == h && s->hw.pt[0]) return 1;
+    if (getenv("F117_HW_TIMING")) fprintf(stderr, "[hw-raster] set %d: targets made for %dx%d (were %dx%d)\n", (int)(s - g->set), w, h, s->hw.w, s->hw.h);
     for (int k = 0; k < 4; k++) if (s->hw.pt[k]) { SDL_ReleaseGPUTexture(g->dev, s->hw.pt[k]); s->hw.pt[k] = NULL; }
     if (s->hw.tout) { SDL_ReleaseGPUTexture(g->dev, s->hw.tout); s->hw.tout = NULL; }
     if (s->hw.dpt) { SDL_ReleaseGPUTexture(g->dev, s->hw.dpt); s->hw.dpt = NULL; }
@@ -1649,7 +1744,7 @@ static int hw_ensure_tex(gpu_compose *g, gset *s, int w, int h)
 }
 
 /* the same job as gpu_compose_begin's compute path, for F117_HW_RASTER; 1 on success, 0 when the compute path has to be used */
-typedef struct { const gpu_compose_in *in; hw_chunk *ch; double fw, fh; float DS; int clip_bands, ground_ties, poly_tie, square_lines, stroke_depth, point_instances; } hw_build_ctx;
+typedef struct { const gpu_compose_in *in; hw_chunk *ch; double fw, fh; float DS; int clip_bands, ground_ties, poly_tie, square_lines, stroke_depth, point_instances; uint32_t far_at; } hw_build_ctx;
 /* a polygon that takes part in the same-object tie: a flat polygon, not a far dot, not ground (with the ground rules on) */
 static int hw_tie_counted(const hw_build_ctx *x, const gpu_trace_rec *r)
 {
@@ -1701,6 +1796,11 @@ static void hw_build_job(void *vc, int k)
         const gpu_trace_rec *r = trace_cursor_at(&cur_poly, i);
         const double cx = r->cx, cy = r->cy, sx = r->sx, sy = r->sy, nz = (double)r->near_z, sc = r->inv_depth_scale > 0 ? r->inv_depth_scale : 1.0;
         const size_t nv0 = pv->n / sizeof(hw_vtx);
+        if (i == x->far_at) {
+            HSEG(curfirst, nv0 - curfirst, cur);
+            curfirst = nv0;
+            if (!hw_seg_push(&ck->seg, 0, 0, HK_FAR)) { ck->fail = 1; return; }
+        }
         if (r->kind == REMASTER_T_CLEAR) {
             const uint32_t own = 16;
             if (!hw_push(pv, -1, 1, 1e-6f, r->color, 0xFFFF, own, 0) || !hw_push(pv, 1, 1, 1e-6f, r->color, 0xFFFF, own, 0) || !hw_push(pv, -1, -1, 1e-6f, r->color, 0xFFFF, own, 0) ||
@@ -1927,7 +2027,17 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
         nch = in->nrec >= 4096 && !serial ? HW_CHUNKS : 1;
         static int clip_bands = -1;
         if (clip_bands < 0) { const char *e = getenv("F117_HW_CLIP_BANDS"); clip_bands = !(e && atoi(e) == 0); }
-        hw_build_ctx bx = { in, s->hw.ch, fw, fh, DS, clip_bands, hw_ground_ties(), hw_poly_tie(), hw_square_lines(), hw_stroke_depth(), g->hw.point_instances };
+        hw_build_ctx bx = { in, s->hw.ch, fw, fh, DS, clip_bands, hw_ground_ties(), hw_poly_tie(), hw_square_lines(), hw_stroke_depth(), g->hw.point_instances, UINT32_MAX };
+        /* Split the stream after the background, even when the first
+         * object would otherwise merge with the last band. */
+        if (in->nfar_inst) {
+            bx.far_at = 0;
+            while (bx.far_at < in->nrec) {
+                int kind = trace_record_at(in, bx.far_at)->kind;
+                if (kind != REMASTER_T_CLEAR && kind != REMASTER_T_SHADED && kind != REMASTER_T_ZRESET) break;
+                bx.far_at++;
+            }
+        }
         if (in->nscene > 0 && in->nscene < in->nrec) {
             const uint32_t nlines = in->nrec - in->nscene;
             for (int k = 0; k < nch; k++) {
@@ -1960,6 +2070,7 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
             }
             cc.base[0][k] = base; base += c->poly.n / sizeof(hw_vtx);
         }
+        if (bx.far_at == in->nrec && !hw_seg_push(&s->hw.seg, 0, 0, HK_FAR)) return 0;
         size_t start[5]; start[1] = base;
         for (int list = 1; list <= 3; list++) {
             size_t at = start[list];
@@ -1994,32 +2105,75 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
         for (int k = 0; k < 3; k++) if (!gbuf_ensure(g->dev, expbufs[k], RW, pbytes)) return 0;
     }
     if (!gbuf_ensure(g->dev, &s->tf, RO, 1024) || !gbuf_ensure(g->dev, &s->src, RO, game_bytes) || !gbuf_ensure(g->dev, &s->tag, RO, game_bytes) || !gbuf_ensure(g->dev, &s->dac, RO, 768)) return 0;
-    const Uint32 total = vbytes + 1024 + 1024;
+    const int have_far = in->nfar_inst > 0 && in->nfar_vtx > 0 && g->hw.far_pipe != NULL;
+    const Uint32 far_vbytes = have_far ? in->nfar_vtx * (Uint32)sizeof(gpu_far_vtx) : 0;
+    const Uint32 far_ibytes = have_far ? in->nfar_inst * (Uint32)sizeof(gpu_far_inst) : 0;
+    if (have_far) {
+        if (far_vbytes > s->hw.far_vtx_cap) {
+            if (s->hw.far_vtx_vb) SDL_ReleaseGPUBuffer(g->dev, s->hw.far_vtx_vb);
+            Uint32 cap = s->hw.far_vtx_cap ? s->hw.far_vtx_cap : (1u << 16);
+            while (cap < far_vbytes) cap *= 2u;
+            SDL_GPUBufferCreateInfo bi = { SDL_GPU_BUFFERUSAGE_VERTEX, cap, 0 };
+            s->hw.far_vtx_vb = SDL_CreateGPUBuffer(g->dev, &bi);
+            s->hw.far_vtx_cap = s->hw.far_vtx_vb ? cap : 0;
+        }
+        if (far_ibytes > s->hw.far_inst_cap) {
+            if (s->hw.far_inst_vb) SDL_ReleaseGPUBuffer(g->dev, s->hw.far_inst_vb);
+            Uint32 cap = s->hw.far_inst_cap ? s->hw.far_inst_cap : (1u << 18);
+            while (cap < far_ibytes) cap *= 2u;
+            SDL_GPUBufferCreateInfo bi = { SDL_GPU_BUFFERUSAGE_VERTEX, cap, 0 };
+            s->hw.far_inst_vb = SDL_CreateGPUBuffer(g->dev, &bi);
+            s->hw.far_inst_cap = s->hw.far_inst_vb ? cap : 0;
+        }
+        if (!s->hw.far_vtx_vb || !s->hw.far_inst_vb) return 0;
+    }
+    /* the palette at a 512-byte boundary: SDL's D3D12 upload makes a new buffer for every texture upload from an offset that is not one (D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT), and that creation stalled the worker 25-45 ms now and then (R101, 10 Dec) */
+    const Uint32 pal_off = (vbytes + 511u) & ~511u;
+    const Uint32 far_voff = pal_off + 2048u;
+    const Uint32 far_ioff = (far_voff + far_vbytes + 15u) & ~15u;
+    const Uint32 total = have_far ? far_ioff + far_ibytes : pal_off + 1024 + 1024;
     if (s->hw.upcap < total) {
         if (s->hw.up) SDL_ReleaseGPUTransferBuffer(g->dev, s->hw.up);
         SDL_GPUTransferBufferCreateInfo ti = { SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, total + total / 2, 0 };
         s->hw.up = SDL_CreateGPUTransferBuffer(g->dev, &ti); s->hw.upcap = s->hw.up ? ti.size : 0;
         if (!s->hw.up) return 0;
     }
+    Uint64 t_mapped = 0, t_copied = 0, t_acq = 0;
+    const Uint64 t_ensured = SDL_GetTicksNS();
     {
         Uint8 *m = (Uint8 *)SDL_MapGPUTransferBuffer(g->dev, s->hw.up, true);
         if (!m) return 0;
+        t_mapped = SDL_GetTicksNS();
         cc.m = m;
         if (nvtx) pool_run(hw_copy_job, &cc, 4 * nch); else memset(m, 0, sizeof(hw_vtx));
-        memcpy(m + vbytes, in->palette, 1024);
-        uint32_t *fl = (uint32_t *)(m + vbytes + 1024);
+        t_copied = SDL_GetTicksNS();
+        memcpy(m + pal_off, in->palette, 1024);
+        uint32_t *fl = (uint32_t *)(m + pal_off + 1024);
         for (int k = 0; k < 256; k++) fl[k] = in->tagflags[k];
+        if (have_far) {
+            memcpy(m + far_voff, in->far_vtx, far_vbytes);
+            memcpy(m + far_ioff, in->far_inst, far_ibytes);
+        }
         SDL_UnmapGPUTransferBuffer(g->dev, s->hw.up);
     }
     SDL_GPUCommandBuffer *cb = SDL_AcquireGPUCommandBuffer(g->dev);
     if (!cb) return 0;
+    t_acq = SDL_GetTicksNS();
     profile_mark(g, cb, "hw_upload_begin");
     SDL_GPUCopyPass *cp = SDL_BeginGPUCopyPass(cb);
     { SDL_GPUTransferBufferLocation f = { s->hw.up, 0 }; SDL_GPUBufferRegion t = { s->hw.vb, 0, vbytes }; SDL_UploadToGPUBuffer(cp, &f, &t, false); }
-    { SDL_GPUTextureTransferInfo f = { s->hw.up, vbytes, 256, 1 }; SDL_GPUTextureRegion t; memset(&t, 0, sizeof t); t.texture = s->hw.tpal; t.w = 256; t.h = 1; t.d = 1; SDL_UploadToGPUTexture(cp, &f, &t, false); }
-    { SDL_GPUTransferBufferLocation f = { s->hw.up, vbytes + 1024 }; SDL_GPUBufferRegion t = { s->tf.buf, 0, 1024 }; SDL_UploadToGPUBuffer(cp, &f, &t, false); }
+    { SDL_GPUTextureTransferInfo f = { s->hw.up, pal_off, 256, 1 }; SDL_GPUTextureRegion t; memset(&t, 0, sizeof t); t.texture = s->hw.tpal; t.w = 256; t.h = 1; t.d = 1; SDL_UploadToGPUTexture(cp, &f, &t, false); }
+    { SDL_GPUTransferBufferLocation f = { s->hw.up, pal_off + 1024 }; SDL_GPUBufferRegion t = { s->tf.buf, 0, 1024 }; SDL_UploadToGPUBuffer(cp, &f, &t, false); }
+    if (have_far && s->hw.far_vtx_vb && s->hw.far_inst_vb) {
+        SDL_GPUTransferBufferLocation sv = { s->hw.up, far_voff }; SDL_GPUBufferRegion dv = { s->hw.far_vtx_vb, 0, far_vbytes };
+        SDL_UploadToGPUBuffer(cp, &sv, &dv, false);
+        SDL_GPUTransferBufferLocation si = { s->hw.up, far_ioff }; SDL_GPUBufferRegion di = { s->hw.far_inst_vb, 0, far_ibytes };
+        SDL_UploadToGPUBuffer(cp, &si, &di, false);
+    }
     SDL_EndGPUCopyPass(cp);
     profile_mark(g, cb, "hw_upload_end");
+
+    const Uint64 t_cpass = SDL_GetTicksNS(); Uint64 slow_begin = 0; int slow_k = -1;
     int first = 1, clear_depth = 1;
     SDL_GPURenderPass *rp = NULL;           /* one render pass until a depth reset (pipelines and stencil references change inside it) */
     for (int k = 0; k < nseg; k++) {
@@ -2056,9 +2210,30 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
         for (int j = 0; j < 4; j++) { cti[j].texture = s->hw.pt[j]; cti[j].load_op = first ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD; cti[j].store_op = SDL_GPU_STOREOP_STORE; }
         SDL_GPUDepthStencilTargetInfo dti; memset(&dti, 0, sizeof dti); dti.texture = s->hw.dpt; dti.load_op = clear_depth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD; dti.store_op = SDL_GPU_STOREOP_STORE; dti.clear_depth = 0.0f;
         dti.stencil_load_op = clear_depth ? SDL_GPU_LOADOP_CLEAR : SDL_GPU_LOADOP_LOAD; dti.stencil_store_op = SDL_GPU_STOREOP_STORE; dti.clear_stencil = 0;
-        rp = SDL_BeginGPURenderPass(cb, cti, (Uint32)ntarget, &dti);
+        { const Uint64 q = SDL_GetTicksNS(); rp = SDL_BeginGPURenderPass(cb, cti, (Uint32)ntarget, &dti); if (SDL_GetTicksNS() - q > slow_begin) { slow_begin = SDL_GetTicksNS() - q; slow_k = k; } }
         if (!rp) { fprintf(stderr, "[hw-raster] render pass refused: %s\n", SDL_GetError()); SDL_CancelGPUCommandBuffer(cb); return 0; }
         first = 0; clear_depth = 0;
+        }
+        if (S[k].kind == HK_FAR) {
+            if (!have_far) continue;
+            static int reported;
+            if (!reported) {
+                fprintf(stderr, "[hw-raster] first distant batch %u instances, %u template vertices\n", in->nfar_inst, in->nfar_vtx);
+                reported = 1;
+            }
+            SDL_BindGPUGraphicsPipeline(rp, g->hw.far_pipe);
+            SDL_SetGPUStencilReference(rp, 4); /* same object marker as HK_OBJ */
+            SDL_PushGPUVertexUniformData(cb, 0, &in->far_proj, sizeof in->far_proj);
+            SDL_GPUBufferBinding fbb[2] = { { s->hw.far_vtx_vb, 0 }, { s->hw.far_inst_vb, 0 } };
+            SDL_BindGPUVertexBuffers(rp, 0, fbb, 2);
+            for (uint32_t fi = 0; fi < in->nfar_inst; ) {
+                const uint32_t fv = in->far_inst[fi].first_vtx, nv = in->far_inst[fi].nvtx;
+                uint32_t cnt = 1;
+                while (fi + cnt < in->nfar_inst && in->far_inst[fi + cnt].first_vtx == fv && in->far_inst[fi + cnt].nvtx == nv) cnt++;
+                if (nv) SDL_DrawGPUPrimitives(rp, nv, cnt, fv, fi);
+                fi += cnt;
+            }
+            continue;
         }
         const int kind = S[k].kind;
         if (kind == HK_POINT) {
@@ -2101,11 +2276,13 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
     }
     if (rp) SDL_EndGPURenderPass(rp);
     profile_mark(g, cb, "hw_raster_end");
+    const Uint64 t_ras = SDL_GetTicksNS(); Uint64 t_res = 0, t_exp = 0;
     s->hw_resolved = 0;
     if (need_export) {
         if (!hw_resolve(g, s, cb)) { SDL_CancelGPUCommandBuffer(cb); return 0; }
         s->hw_resolved = 1;
     }
+    t_res = SDL_GetTicksNS();
     s->hw_used = 1;
     s->hw_exported = 0;
     if (need_export) {
@@ -2122,6 +2299,7 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
         SDL_EndGPUComputePass(c);
         s->hw_exported = 1;
     }
+    t_exp = SDL_GetTicksNS();
     if (!in->late_palette) profile_mark(g, cb, "hw_export_end");
     profile_resolve(g, cb);
     const Uint64 t_prepass = SDL_GetTicksNS();
@@ -2133,7 +2311,13 @@ static int hw_begin(gpu_compose *g, const gpu_compose_in *in, Uint64 t_start)
     g_last_phase[0] = (double)(t_built - t_start) / 1e6; g_last_phase[4] = (double)(t_prepass - t_built) / 1e6; g_last_phase[5] = (double)(nvtx / 3);
     {   /* F117_HW_TIMING (diagnostic): the CPU side of a hardware picture, mean of each 120 */
         static int on = -1; static double sb, sg; static unsigned n; static double nvs;
-        if (on < 0) on = getenv("F117_HW_TIMING") != NULL;
+        if (on < 0) on = getenv("F117_HW_TIMING") ? (atoi(getenv("F117_HW_TIMING")) == 2 ? 2 : 1) : 0;
+        if (on && t_prepass - t_built > 8000000)   /* R101: which call a slow upload spends its time in */
+            fprintf(stderr, "[hw-slow] ensure %.2f map %.2f copy %.2f acquire %.2f record %.2f (copy pass %.2f raster %.2f, slowest render pass begin %.2f at segment %d of %d; resolve %.2f export %.2f profile %.2f)\n",
+                    (double)(t_ensured - t_built) / 1e6, (double)(t_mapped - t_ensured) / 1e6, (double)(t_copied - t_mapped) / 1e6, (double)(t_acq - t_copied) / 1e6, (double)(t_prepass - t_acq) / 1e6,
+                    (double)(t_cpass - t_acq) / 1e6, (double)(t_ras - t_cpass) / 1e6, (double)slow_begin / 1e6, slow_k, nseg, (double)(t_res - t_ras) / 1e6, (double)(t_exp - t_res) / 1e6, (double)(t_prepass - t_exp) / 1e6);
+        if (on == 2)   /* =2: every picture (R101: which part of the setup grows) */
+            fprintf(stderr, "[hw-pic] build %.2f upload %.2f nvtx %zu nrec %u\n", (double)(t_built - t_start) / 1e6, (double)(t_prepass - t_built) / 1e6, nvtx, in->nrec);
         if (on) {
             sb += (double)(t_built - t_start) / 1e6; sg += (double)(t_prepass - t_built) / 1e6; nvs += (double)(nvtx / 3);
             if (++n % 120 == 0) fprintf(stderr, "[hw-timing] mean of %u: vertices built in %.2f ms (%.0f triangles), uploaded and submitted in %.2f ms\n", n, sb / n, nvs / n, sg / n);
@@ -2155,6 +2339,7 @@ int gpu_compose_begin(gpu_compose *g, const gpu_compose_in *in)
         f117_timestamp_destroy(profile_set->profile); profile_set->profile = NULL;
         fprintf(stderr, "[gpu-timestamp] incomplete previous frame; profiling disabled for this set\n");
     }
+    profile_set->profile_frame = g_timing_frame;
     profile_set->profile_pending = profile_set->profile != NULL;
 #endif
     faces_wait(SC(g));       /* a previous call on this set that returned early may have left the face list running */
@@ -2640,7 +2825,11 @@ int gpu_compose_finish(gpu_compose *g, const uint8_t *src, const uint8_t *tag, c
 #else
     const int profiling_sync = 0;
 #endif
-    if (lazy && !wide_out && !profiling_sync && g->targets[0]) {
+    /* Finish the first picture while the loading screen is still up.
+     * Otherwise the second worker job pays the entire cold fence wait. */
+    const int cold = !g->first_submitted;
+    g->first_submitted = 1;
+    if (lazy && !cold && !wide_out && !profiling_sync && g->targets[0]) {
         /* Nothing reads this picture back on the CPU: the queue orders the renderer's draw after it, and the set waits for this fence before its next use. */
         GS(g)->lazy_fence = fence;
         GS(g)->wait_ms = 0.0;

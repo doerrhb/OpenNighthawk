@@ -19,6 +19,28 @@ typedef struct {
 } gpu_trace_span;
 
 typedef struct {
+    float lx, ly, lz;
+    uint32_t mesh_item;
+    uint32_t idx_bias;
+} gpu_far_vtx;
+
+typedef struct {
+    float ox, oy, oz;
+    float scale;
+    uint32_t own;
+    uint32_t tag;
+    uint32_t first_vtx;
+    uint32_t nvtx;
+} gpu_far_inst;
+
+typedef struct {
+    float cx, cy, sx, sy;
+    float inv_fw2, inv_fh2, ds, near_z;
+    uint32_t colors[256];
+    float m0[4], m1[4], m2[4];
+} gpu_far_proj;
+
+typedef struct {
     const gpu_trace_rec *recs;
     uint32_t nrec;
     const uint32_t *palette;        /* 256 colours (0xAARRGGBB): the AND / OR / stipple fills */
@@ -36,6 +58,11 @@ typedef struct {
     uint32_t nspans;
     double max_inv_z;              /* positive if the live recorder already found the depth bound */
     int late_palette;               /* hardware raster defers DAC entry 0x0D to finish */
+    const gpu_far_vtx *far_vtx;     /* optional GPU-instanced far scenery (F117_GPU_FAR_INST=1) */
+    uint32_t nfar_vtx;
+    const gpu_far_inst *far_inst;
+    uint32_t nfar_inst;
+    gpu_far_proj far_proj;
 } gpu_compose_in;
 
 /* shader_dir holds gpu_bands_fast.dxil, gpu_polys.dxil, gpu_strokes.dxil, gpu_replace.dxil and gpu_present.dxil. NULL when there is no usable GPU device. */
@@ -44,7 +71,10 @@ gpu_compose *gpu_compose_create(const char *shader_dir);
 struct SDL_GPUDevice;
 struct SDL_GPUTexture;
 gpu_compose *gpu_compose_create_on(struct SDL_GPUDevice *device, const char *shader_dir);
+int gpu_compose_can_instance(const gpu_compose *g);
 void gpu_compose_destroy(gpu_compose *g);
+/* After the last worker has joined, before SDL tears down the renderer. */
+void gpu_compose_finish_profile(gpu_compose *g);
 
 /* In two halves, so the CPU can make the game's own picture while the GPU draws: begin takes everything but src, tag and dac (which it ignores), uploads and runs the bands,
  * polygons and strokes and returns without waiting; finish takes the game's picture, its tags and its palette, runs the replace step and writes the wide picture. 1 on success; 0 when
@@ -72,6 +102,12 @@ int gpu_compose_run(gpu_compose *g, const gpu_compose_in *in, uint32_t *wide_out
 
 /* Milliseconds of the last run: CPU setup, upload and compute (to the end of the submission), readback. For diagnostics. */
 void gpu_compose_times(const gpu_compose *g, double *setup_ms, double *gpu_ms, double *copy_ms);
+void gpu_compose_timing_frame(uint64_t id);
+uint64_t gpu_compose_max_poll_ns(void);
+uint64_t gpu_compose_poll_ns(void);
+uint64_t gpu_compose_cleanup_ns(void);
+uint64_t gpu_compose_readback_ns(void);
+double gpu_compose_fence_wait_ms(void);   /* this thread's last wait for the GPU to finish the buffer set's previous picture (in gpu_compose_begin) */
 /* Milliseconds the last gpu_compose_finish blocked waiting for the GPU's fence (the GPU work the caller's own work did not hide). For diagnostics. */
 double gpu_compose_wait_ms(const gpu_compose *g);
 /* The phases of the last setup run on this thread (F117_SETUP_SLOW): classify, bin, pack, buffers, copy in ms, triangles, MB uploaded, command buffer acquire (ms after the copy), submit (ms). */

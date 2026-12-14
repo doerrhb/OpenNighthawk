@@ -23,7 +23,44 @@ struct audio {
     speaker_t spk;                        /* PIT counter 2 and port 61h, run here */
     uint8_t  spk_port61;                  /* the bits the speaker model last saw */
     float    spk_dc;                      /* a DC blocker's memory */
+    int levels[SP_KINDS];
+    sp_kind voice[9], speaker_kind;
+    uint8_t gain[9];
+    int      speech_dac;                  /* R103: play OPL speech as DAC samples */
+    int      speech_on;                   /* channel 0 keyed on at frequency 0 */
+    uint8_t  ch0_a0;                      /* channel 0's last frequency low byte */
+    int      dac;                         /* the held DAC sample, -32768..32767 */
 };
+
+/* ASOUND.117's speech level table (file offset 1D78h): carrier total level
+ * for the sample's top six bits. */
+static const uint8_t SPEECH_TL[64] = {
+    0x3F,0x2D,0x26,0x23,0x20,0x1D,0x1B,0x19,0x18,0x16,0x15,0x14,0x13,0x12,0x11,0x10,
+    0x10,0x0F,0x0E,0x0E,0x0D,0x0D,0x0C,0x0C,0x0B,0x0B,0x0A,0x0A,0x09,0x09,0x09,0x08,
+    0x08,0x07,0x07,0x07,0x06,0x06,0x06,0x06,0x05,0x05,0x05,0x04,0x04,0x04,0x04,0x03,
+    0x03,0x03,0x03,0x02,0x02,0x02,0x02,0x02,0x01,0x01,0x01,0x01,0x00,0x00,0x00,0x00 };
+
+/* The 8-bit sample a carrier level stands for, as a signed 16-bit DAC value:
+ * the middle of the table entries with that level (a level the table never
+ * gives takes the nearest one's). */
+static int speech_sample(uint8_t tl)
+{
+    tl &= 0x3F;
+    for (int d = 0; d < 64; ++d)
+        for (int s = -1; s <= 1; s += 2) {
+            const int t = tl + s * d;
+            int lo = -1, hi = -1;
+            for (int n = 0; n < 64; ++n)
+                if (SPEECH_TL[n] == t) { if (lo < 0) lo = n; hi = n; }
+            if (lo >= 0) {
+                const int x2 = (lo + hi) * 4 + 4;    /* twice the byte: (lo+hi)/2 * 4 + 2 */
+                return (x2 - 256) * 128;
+            }
+        }
+    return 0;
+}
+
+void audio_set_speech_dac(audio_t *a, int on) { if (a) a->speech_dac = on != 0; }
 
 static uint64_t muldiv(uint64_t a, uint64_t b, uint64_t d)
 {
@@ -40,6 +77,9 @@ audio_t *audio_create_backend(uint64_t ips, audio_opl_backend backend)
     if (!ips || (backend != AUDIO_OPL_DBOPL && backend != AUDIO_OPL_NUKED)) return NULL;
     audio_t *a = (audio_t *)calloc(1, sizeof *a);
     if (!a) return NULL;
+    for (int i = 0; i < SP_KINDS; ++i) a->levels[i] = 100;
+    for (int i = 0; i < 9; ++i) { a->voice[i] = SP_SOUND; a->gain[i] = 100; }
+    a->speaker_kind = SP_SOUND;
     a->ips = ips;
     speaker_init(&a->spk, ips, AUDIO_RATE, SPEAKER_REALSOUND);
     if (backend == AUDIO_OPL_DBOPL) {
@@ -47,6 +87,18 @@ audio_t *audio_create_backend(uint64_t ips, audio_opl_backend backend)
         if (!a->dbopl) { free(a); return NULL; }
     } else OPL3_Reset(&a->opl, AUDIO_RATE);
     return a;
+}
+
+void audio_set_levels(audio_t *a, const int levels[SP_KINDS])
+{
+    if (!a) return;
+    int unity = 1;
+    for (int i = 0; i < SP_KINDS; ++i) {
+        a->levels[i] = levels[i] < 0 ? 0 : levels[i] > 100 ? 100 : levels[i];
+        if (a->levels[i] != 100) unity = 0;
+    }
+    for (int i = 0; i < 9; ++i) a->gain[i] = (uint8_t)a->levels[a->voice[i]];
+    a->opl.levels = unity ? NULL : a->gain;
 }
 
 void audio_destroy(audio_t *a)
@@ -63,7 +115,8 @@ static void render_frame(audio_t *a, int16_t roland_left, int16_t roland_right)
 {
     int32_t s[2];
     if (a->dbopl) {
-        dbopl_generate(a->dbopl, s, 1);
+        if (a->opl.levels) s[0] = dbopl_generate_levels(a->dbopl, a->gain);
+        else dbopl_generate(a->dbopl, s, 1);
         s[1] = s[0];
     } else {
         int16_t pair[2];
@@ -74,12 +127,13 @@ static void render_frame(audio_t *a, int16_t roland_left, int16_t roland_right)
      * level decays to silence as the cone does. */
     const float v = SPEAKER_SPAN * speaker_take(&a->spk, a->done);
     a->spk_dc += (v - a->spk_dc) * 0.0005f;
-    const float sp = v - a->spk_dc;
+    const int sp = (int)(v - a->spk_dc) * a->levels[a->speaker_kind] / 100;
     /* GOG DOSBox's AdLib mixer channel uses SetScale(2.0). Apply its
      * gain before mixing the separately driven speaker and clipping. */
     int l = 2 * opl_mixer_sample(s[0], &a->opl_last[0]) + (int)sp;
     int r = 2 * opl_mixer_sample(s[1], &a->opl_last[1]) + (int)sp;
-    l += roland_left; r += roland_right;
+    const int dac = a->dac * a->levels[SP_SPEECH] / 100;
+    l += roland_left + dac; r += roland_right + dac;
     if (l > 32767) l = 32767;
     if (l < -32768) l = -32768;
     if (r > 32767) r = 32767;
@@ -118,7 +172,31 @@ void audio_advance(audio_t *a, uint64_t icount)
 
 void audio_opl_write(audio_t *a, uint64_t icount, uint8_t reg, uint8_t val)
 {
+    audio_opl_voice(a, icount, reg, val, SP_SOUND);
+}
+
+void audio_opl_voice(audio_t *a, uint64_t icount, uint8_t reg, uint8_t val, sp_kind kind)
+{
     audio_advance(a, icount);
+    if (reg >= 0xB0 && reg <= 0xB8 && (val & 0x20)) {
+        const int ch = reg - 0xB0;
+        if (!ch && val == 0x20 && !a->ch0_a0) kind = SP_SPEECH;
+        a->voice[ch] = kind;
+        a->gain[ch] = (uint8_t)a->levels[kind];
+    }
+    if (reg == 0xA0) a->ch0_a0 = val;
+    if (a->speech_dac) {
+        if (reg == 0xB0) {
+            /* ASOUND keys channel 0 on at frequency 0 for speech (B0h = 20h
+             * after A0h = 00h) and off with B0h = 00h; music never plays a
+             * zero frequency. */
+            a->speech_on = val == 0x20 && a->ch0_a0 == 0;
+            a->dac = 0;
+        } else if (reg == 0x43 && a->speech_on) {
+            a->dac = speech_sample(val);
+            val |= 0x3F;                          /* the carrier stays silent */
+        }
+    }
     if (a->dbopl) dbopl_write(a->dbopl, reg, val);
     else OPL3_WriteReg(&a->opl, reg, val);
 }
@@ -139,6 +217,16 @@ int audio_enable_mt32(audio_t *a, const char *control, const char *pcm,
     return a->mt32 != NULL;
 }
 
+void audio_midi_advance(audio_t *a, uint64_t icount)
+{
+    if (a && a->mt32) audio_advance(a, icount);
+}
+
+int audio_midi_message(audio_t *a, const uint8_t *msg, size_t len)
+{
+    return !a || !a->mt32 || mt32_message(a->mt32, msg, len);
+}
+
 int audio_midi_byte(audio_t *a, uint64_t icount, uint8_t byte)
 {
     if (!a || !a->mt32) return 1;
@@ -151,6 +239,11 @@ int audio_set_speaker_model(audio_t *a, int model)
     if (!a || a->done || a->spk.events || (model != SPEAKER_REALSOUND && model != SPEAKER_PWM)) return 0;
     speaker_init(&a->spk, a->ips, AUDIO_RATE, (speaker_model)model);
     return 1;
+}
+
+void audio_speaker_music(audio_t *a, int music)
+{
+    if (a->speaker_kind != SP_SPEECH) a->speaker_kind = music ? SP_MUSIC : SP_SOUND;
 }
 
 void audio_speaker(audio_t *a, const machine_t *m, uint64_t icount)
@@ -168,6 +261,7 @@ void audio_speaker_event(audio_t *a, uint64_t icount, uint8_t port61,
 {
     audio_advance(a, icount);
     port61 &= 3;
+    if (port61 == 3) a->speaker_kind = mode == 0 ? SP_SPEECH : SP_SOUND;
     if (port61 != a->spk_port61) {
         a->spk_port61 = port61;
         speaker_port61(&a->spk, icount, port61);

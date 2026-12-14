@@ -755,7 +755,7 @@ Each is fixed; the named regressions keep the failing seed or case.
       34; core/headless and ordinary parity keep them off. `--fix none`
       restores the original and `--fix ID` adds selected fixes. Inert when off. Details:
       [architecture.md](architecture.md#the-run-time).
-- [x] **Fixes for the original's bugs**: 33 normal-play switches (34 table rows: Q11 is retired), individually
+- [x] **Fixes for the original's bugs**: 34 normal-play switches (Q11 is retired), individually
       selectable; recordings retain the selected set. Each linked entry gives
       the implementation and its focused evidence. D10, D35 and D36 remain
       closed ([closed historical reports](bugs.md#closed-historical-reports)); `QUIZ` is a separate
@@ -910,8 +910,8 @@ Each is fixed; the named regressions keep the failing seed or case.
       joystick and sound-driver questions as typed keys (from the controller and sound-device settings; an option still shows them); controller and HOTAS support with
       remapping, an on-screen key reference and mouse where the original had it; the sound device (AdLib, Roland MT-32 via Munt, PC
       speaker, or hybrid: MT-32 music with AdLib sound effects, owner 24 Oct; the game keeps the Roland driver and a hidden
-      AdLib driver on a machine copy receives the same sound requests, so only its effects are heard) chosen in the menu; an optional CRT filter for the 4:3 presentations; flight replays (save a sortie and watch it back,
-      other cameras in Remastered); accessibility (subtitles for the speech, full remapping, a colourblind-safe HUD in Remastered).
+      AdLib driver on a machine copy receives the same sound requests, so only its effects are heard) chosen in the menu; an optional CRT filter for the 4:3 presentations; flight replays (save a sortie and watch it back, and in Remastered
+      watch it from a camera other than the views you flew in); accessibility (subtitles for the speech, full remapping, a colourblind-safe HUD in Remastered).
       *Rules:* presentation never feeds the simulation, proved by equal simulation state across the three presentations on the same
       inputs; the mission clock stays real; saves carry their fix set and warn across the bug boundary. Conveniences that change play
       (save anywhere, difficulty) are not planned; if added they sit apart from both settings, off by default.

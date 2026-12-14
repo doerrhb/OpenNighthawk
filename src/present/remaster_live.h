@@ -11,6 +11,7 @@
 #ifndef F117R_REMASTER_LIVE_H
 #define F117R_REMASTER_LIVE_H
 
+#include <stdio.h>
 #include "machine.h"
 
 #include <stdint.h>
@@ -27,10 +28,13 @@ unsigned remaster_live_arm(remaster_live *r, machine_t *m, uint16_t load_seg);
 
 /* A collector that gathers the model requests of a rerun copy (rerun.h): reset before the copy runs. After it the copy's
  * completed frame is the one remaster_live_composite and remaster_live_wide use. */
+void remaster_live_far_instances(int enabled);
 void remaster_live_copy_begin(remaster_live *r);
 void remaster_live_set_deferred(remaster_live *r, int on);   /* a copy stages its frame; remaster_live_commit makes it the done frame (worker mode) */
 void remaster_live_commit(remaster_live *r);
+int remaster_live_end_hold(remaster_live *r);
 unsigned long long remaster_live_done_fingerprint(const remaster_live *r);   /* F117_COPY_FP */
+void remaster_live_done_dump(const remaster_live *r, FILE *f);               /* F117_COPY_DUMP */
 
 /* The machine reached exec_hook[base + k]; k counts from the first entry armed here. Always returns 0 (never takes a
  * call). */
@@ -65,6 +69,11 @@ int remaster_live_native(remaster_live *r, machine_t *m, const void *spec);
 void remaster_live_placement_return(remaster_live *r, machine_t *m, int returned);
 /* The far scenery's native placements on helper threads (rerun_collector.native_batch / native_commit); spec is an array of rerun_native. */
 int remaster_live_native_batch(remaster_live *r, machine_t *m, const void *spec, const unsigned char *elig, size_t n, unsigned char *took);
+int remaster_live_native_rebatch(remaster_live *r, machine_t *m, const void *spec, const unsigned char *elig, size_t n, unsigned char *took);   /* rerun_collector.native_rebatch */
+/* R101 step 4: work for the calling thread's share of the next native batch, done before it takes picks (the far scenery's sort, overlapped with the
+ * helpers' placing); one-shot. Then the batch's results reordered so that pick k's are what pick perm[k]'s were. */
+void remaster_live_batch_first(void (*fn)(void *), void *arg);
+int  remaster_live_native_permute(const uint32_t *perm, size_t n);
 void remaster_live_native_commit(remaster_live *r, machine_t *m, size_t k);
 void remaster_live_native_commit_range(remaster_live *r, machine_t *m, size_t k0, size_t k1);   /* picks k0 .. k1 - 1 at once, the same frame as one commit after another */
 /* A flat dot the copy's game dropped outside the 4:3 window (rerun_collector.overlay_dot): one game pixel at that screen position (a square polygon),
@@ -120,6 +129,7 @@ void remaster_stage2_pairs_free(remaster_stage2_pairs *p);
 int remaster_stage2_pair(remaster_stage2_pairs *p, const remaster_frame_copy *a, const remaster_frame_copy *b);
 /* The host's helper threads for the blend (the same signature as rerun_set_parallel's); parts threads including the caller. */
 void remaster_live_set_stage2_parallel(void (*run)(void (*)(void *, int), void *, int), int parts);
+void remaster_live_set_batch_parts(int parts);    /* the far scenery's native batch: parts of the copy's pool (up to 16) */
 void remaster_live_set_blend_parallel(void (*run)(void (*)(void *, int), void *, int));
 /* The pairing's own helper pool (not the copy's, which the main thread's blend shares): run(fn, arg, parts) runs fn(arg, 0..parts-1), parts at most 8. */
 void remaster_live_set_stage2_pair_parallel(void (*run)(void (*)(void *, int), void *, int), int parts);

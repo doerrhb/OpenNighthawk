@@ -114,8 +114,8 @@ logic unless it says it is a fix; "optional" means off until you ask for it):
     smooth motion between the game's steps. Road and coastline jitter is
     gone, and `--remaster-view 4:3` keeps the original's framing with it.
   - *GPU compositor and GPU present path*, on by default for Remastered in a
-    real window on Windows with a Direct3D 12 GPU (about 50 to 60 frames a
-    second at 4K in the author's flights; the CPU compositor is used without
+    real window on Windows with a Direct3D 12 GPU (60 frames a second at 4K
+    in the author's eight test flights; the CPU compositor is used without
     a GPU). `F117_GPU_COMPOSE=0` and `F117_GPU_PRESENT=0` turn them off. The
     GPU compute compositor matched the CPU compositor pixel for pixel in
     verification. The experimental hardware rasterizer may differ at the
@@ -125,6 +125,12 @@ logic unless it says it is a fix; "optional" means off until you ask for it):
     suddenly as you fly closer.
   - *CRT look* (scanlines, phosphor mask, glow, curvature), drawn on the GPU
     with no extra frame delay when the GPU present path is on.
+  - *RetroArch shader presets* (`.slangp`: CRT-Royale, crt-geom and the
+    rest of RetroArch's library) through librashader, on any presentation,
+    with a preset browser and live sliders for every parameter in the settings
+    menu (Picture filters, RetroArch shader). Off until you choose a preset;
+    the presets themselves are yours (RetroArch's shaders folder, or
+    libretro's slang-shaders). Setup installs librashader.
 - **Optional sound**
   - *Hybrid sound*: Roland music with AdLib effects together, or the Macintosh
     version's recordings in place of the DOS sounds, from files you supply.
@@ -302,6 +308,7 @@ set (and, for Munt, `mt32-roms`).
 | `--mt32-control FILE --mt32-pcm FILE` | name the two ROM files instead of a folder |
 | `--opl dbopl\|nuked` | GOG DOSBox's OPL2 synthesizer (default), or Nuked OPL3 in OPL2 mode; both output at 44,100 Hz |
 | `--speaker realsound\|pwm` | smoothed digitised speaker speech (default), or the original PWM carrier |
+| `--adlib-speech dac\|opl` | the AdLib driver's speech at Sound Blaster DAC loudness (default), or the original quiet OPL method |
 | `--sound ask\|adlib\|roland\|speaker` | the sound driver SETUP is answered with; `ask` (default) shows SETUP's own questions |
 | `--adlib-effects`, `--no-adlib-effects` | with Roland music, whether the AdLib effects driver plays the effects beside it |
 | `--mac-sounds DIR` | use the Macintosh recordings (`NNN.wav`) in DIR where the Mac version has one |
@@ -324,9 +331,14 @@ set (and, for Munt, `mt32-roms`).
 | `--model-detail full\|original` | Remastered: `full` (default) draws every model in its most detailed version at any distance, so buildings' lights no longer pop in; `original` chooses by distance as the game does |
 | `--far-light-size original\|perspective` | Remastered: `original` draws far lights and lines one game pixel wide at any distance; `perspective` (default) shrinks those beyond the game's own reach with distance, down to one screen pixel |
 | `--map-marker-size N`, `--map-marker-angle N` | Remastered: your aircraft's triangle on the cockpit map: its length in per cent of the original's marker (25-400, default 100) and the angle at its nose in degrees (10-120, default 40) |
+| `--map-marker triangle\|original` | Remastered: your aircraft on the cockpit map as a smooth triangle along your heading (the default) or the original's small arrow |
+| `--map-marker-outline N` | Remastered: a dark outline round that triangle, in game pixels (0-4, default 0: none), so it stays visible on the white route line when the map is zoomed in; the triangle and outline are drawn over the route |
+| `--map-marker-outline-colour RRGGBB` | Remastered: that outline's colour as hex (default `000000`, black); the nearest of the game's 256 colours is drawn, so it fades with the cockpit |
 | `--remaster-view wide\|4:3` | Remastered: `wide` (default) fills a wide window with a wider view; `4:3` keeps the original's framing, with black bars in a wide window. Either way the picture is redrawn without the original's road and coastline jitter |
 | `--pick-order exact\|fast` | Remastered: the order far objects are sorted in. `exact` (default) is the order every picture comparison was made against; `fast` is cheaper by about 0.8 ms a frame at Maximum and lets objects tied on distance swap places, changing a few edge pixels in some frames |
-| `--crt`, `--crt-mask`, `--crt-glow` | a CRT look: dark scanlines, a coloured phosphor mask, and a soft glow around bright parts (settings menu: Video) |
+| `--crt`, `--crt-mask`, `--crt-glow` | a CRT look: dark scanlines, a coloured phosphor mask, and a soft glow around bright parts (settings menu: Picture filters) |
+| `--shader PRESET.slangp`, `--shader-params "name=value;..."` | a RetroArch shader preset in place of the built-in CRT look, and its changed parameters (settings menu: Picture filters, RetroArch shader; it writes both) |
+| `--shader-lines N`, `--shader-pictures all\|original` | the preset on Enhanced and Remastered: their detailed picture is first reduced to N lines so a CRT preset's scanlines show (default 400; 240 is a softer TV look, 0 the full picture); `original` keeps the preset to the Original picture |
 
 **Recording, replay, controls and accessibility**
 
@@ -339,8 +351,8 @@ set (and, for Munt, `mt32-roms`).
 | `--joystick auto\|yes\|no`, `--key-stick yes\|no`, `--joy-stick-x`, `--joy-stick-y`, `--joy-throttle`, `--joy-fire1`, `--joy-fire2` CONTROL, `--joy-keys`, `--joy-switches` LIST | joysticks, HOTAS and pedals: SETUP's joystick answer, the arrow keys on the stick, and which control of which device does what ([controllers.md](docs/controllers.md)) |
 | `--colourblind off\|protanopia\|deuteranopia\|tritanopia` | a colour-vision aid for the HUD colours |
 | `--subtitles` | show radio calls as text so they can be read as well as heard |
-| `--subtitle-size auto\|normal`, `--subtitle-position bottom\|top` | subtitle look: `auto` (default) is large when the line fits and wraps longer lines at the smaller size, `normal` always uses the smaller size; `bottom` (default) or `top` of the picture. Short messages such as the screenshot note use the other edge, so the two never overlap (settings menu: Video, applied at once) |
-| `--screenshot-note yes\|no` | the brief on-screen message after a screenshot (default `yes`; settings menu: Video) |
+| `--subtitle-size auto\|normal`, `--subtitle-position bottom\|top` | subtitle look: `auto` (default) is large when the line fits and wraps longer lines at the smaller size, `normal` always uses the smaller size; `bottom` (default) or `top` of the picture. Short messages such as the screenshot note use the other edge, so the two never overlap (settings menu: Text and messages, applied at once) |
+| `--screenshot-note yes\|no` | the brief on-screen message after a screenshot (default `yes`; settings menu: Text and messages) |
 
 Any option the app does not recognise (for example `--help`) prints a usage
 summary. Diagnostic options not in the table: `--log FILE` (the machine log, ending with the final state hash),
@@ -417,6 +429,9 @@ as relative paths.
 **Logs.** When the game is started from a shortcut, Explorer or RecompLauncher, what it prints (warnings, and the
 fault and stack of a crash) goes to `logs\f117a-<date>-<time>.log` beside `f117a.exe`; the newest ten are kept.
 Started from a console or with its output redirected, it prints there as before. Setup's own logs are separate.
+The log names the sound device and the sound driver the game loaded, and adds a `[health]` line for any five seconds in
+which the sound ran dry or the game fell behind real time (with how many pictures were late), plus a summary at exit:
+attach it to a report about sound or speed.
 
 ### Presentation
 
@@ -445,9 +460,18 @@ itself:
 - `--presentation remastered` rebuilds the 3-D view with this project's own renderer from a render copy of the machine: a wide view in a widescreen window, depth-correct drawing, and
   far scenery out to the whole map (the *Draw distance*, *Terrain dots* and *Far object order* settings), drawn at the display's refresh rate. It is experimental. Remastered composes and presents the picture on the GPU
   (Windows with a Direct3D 12 GPU; the CPU compositor is used automatically without one, and `F117_GPU_COMPOSE=0` / `F117_GPU_PRESENT=0` turn the GPU path off): at 4K on the author's
-  machine it holds 60 pictures a second on most flights and about 47 in the busiest stretches. See [docs/gpu-compositor.md](docs/gpu-compositor.md).
+  machine it holds 60 pictures a second on all eight test flights. The next picture's render copy runs one picture ahead on its own thread (one frame of
+  added latency; `F117_COPY_AHEAD=0` turns it off). See [docs/gpu-compositor.md](docs/gpu-compositor.md).
   In widescreen with extended draw distance, the mission loading picture stays up until the distant scenery is ready.
   The cockpit map moves its warning outlines smoothly between game steps and keeps the game's separate warning strokes.
+
+**High-refresh mode (120+ Hz)** is experimental. Set `high-refresh = off|auto|on`
+in the INI, use `--high-refresh off|auto|on`, or change it in Video and restart.
+Off is the default. Auto enables it for Remastered GPU rendering above 65 Hz
+or with VSync off, including a 60 Hz display with VSync disabled. On forces
+it for Remastered GPU rendering. It allows two render copies in flight and
+shares distant geometry on compatible GPUs. It does not set the display
+refresh rate or guarantee 120 fps.
 
 **Higher resolution (`--present-scale` above 1) and higher frame rates
 (`interp`, `rerun`) are experimental.** Both redraw what the original draws,

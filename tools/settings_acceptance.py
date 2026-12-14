@@ -81,16 +81,18 @@ def run(app, data, session, out, timeout=45):
     require((session/"save-start").is_dir(), "settings check needs private starting saves")
     base="presentation = original\nsound = ask\nroland = off\n"
     changed=base+f"data = {data}\nmt32-roms = kept-rom-folder\nips = 9000000\ncrt = yes\nfixes = custom\nfix = D4\nremap = Q:W\npad-keys = 2:G\npad-invert-x = yes\n"
-    # Root rows: Video settings (0), Fixes (1), Controls (2), Audio (3), Advanced (4), Save (5), ..., Reset (10), Close (11).
-    down=lambda n:["Down"]*n
+    # Root rows, top to bottom (src/host/settings.c settings_menu_rows).
+    ROW=dict(display=0,filters=1,world=2,text=3,audio=4,controls=5,advanced=6,save=7,close=8,fixes=9,choose_fixes=10,
+             folders=11,watch_last=12,watch=13,reset=14,quit=15)
+    down=lambda row:["Down"]*ROW[row]
     cases=[
-        ("audio",base,["Open"]+down(3)+["Return","Escape","Escape"],"audio",None,[]),
-        ("advanced",base,["Open"]+down(4)+["Return","Escape","Escape"],"advanced",None,[]),
+        ("audio",base,["Open"]+down("audio")+["Return","Escape","Escape"],"audio",None,[]),
+        ("advanced",base,["Open"]+down("advanced")+["Return","Escape","Escape"],"advanced",None,[]),
         ("keys-remap",base,["OpenKeys","Return","Q","Escape"],"keys-tab",None,[]),
         ("keys-restore",base+"remap = Q:=,=:Q\n",["OpenKeys","Backspace","Escape"],"keys-tab",None,[]),
-        ("reset",changed,["Open"]+down(10)+["Return"]+["Up"]*5+["Return"],"reset",None,["--ips","9000000","--crt","--engine","interp","--fix","none","--remap","A:B","--pad-keys","3:B"]),
-        ("cancel-reset",changed,["Open"]+down(10)+["Return","Escape"],"reset",None,[]),
-        ("fresh restart",base,["Open","Return","Right","Escape"]+down(5)+["Return"],None,None,["--presentation","original"]),
+        ("reset",changed,["Open"]+down("reset")+["Return"]+["Up"]*(ROW["reset"]-ROW["save"])+["Return"],"reset",None,["--ips","9000000","--crt","--engine","interp","--fix","none","--remap","A:B","--pad-keys","3:B"]),
+        ("cancel-reset",changed,["Open"]+down("reset")+["Return","Escape"],"reset",None,[]),
+        ("fresh restart",base,["Open","Return","Right","Escape"]+down("save")+["Return"],None,None,["--presentation","original"]),
     ]
     report=dict(app_sha256=digest(app),checker_sha256=digest(__file__),cases=[])
     started=time.monotonic()
@@ -126,8 +128,8 @@ def run(app, data, session, out, timeout=45):
             require(values.get("data")==str(data) and values.get("mt32-roms")=="kept-rom-folder","reset removed resource folders")
             require("--fix none" not in log,"reset restart retained a conflicting fixes override")
             defaults=dict(re.findall(r"\[settings-default-fix\] (\w+)=(\d)",log))
-            require(defaults.get("QUIZ")=="0" and len(defaults)>30 and
-                    all(value=="1" for key,value in defaults.items() if key!="QUIZ"),"reset fix-picker defaults disagree with normal-play policy")
+            require(len(defaults)>30 and {key for key,value in defaults.items() if value=="0"}=={"QUIZ"} and defaults.get("SEA")=="1"
+                    and set(defaults.values())=={"0","1"},"reset fix-picker defaults disagree with normal-play policy")
         elif name=="cancel-reset":require(config.read_text()==text,"cancelled reset changed the file")
         elif name=="keys-remap":require(values.get("remap")=="Q:=,=:Q","Keys tab did not save the swapped binding")
         elif name=="keys-restore":require("remap" not in values,"Keys tab did not restore the default binding")
@@ -144,7 +146,7 @@ def run(app, data, session, out, timeout=45):
                 # Both tabs and the settings panel have known, independently reviewed bounds.
                 for y in range(400):
                     for x in range(640):
-                        if not (120<=x<520 and 36<=y<364) and not (40<=x<600 and 6<=y<30):
+                        if not (120<=x<520 and 32<=y<392) and not (40<=x<600 and 6<=y<30):   # the panel sits below the tab bar
                             require(picture.getpixel((x,y))==(0,0,0),f"{name}: menu text spills outside its panel")
         report["cases"].append(dict(name=name,status="pass"))
         (out/"report.json").write_text(json.dumps(report,indent=2))

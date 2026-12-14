@@ -21,6 +21,7 @@ typedef struct {
     uint8_t  *mem;           /* MEM_SIZE bytes, or NULL */
     void     *fix_pending;   /* the fixes' host state at the same moment */
     int       valid;
+    int       held;          /* drawfeed closed this presented frame during a blocking wait */
 } rerun_snap;
 
 typedef struct {
@@ -94,6 +95,7 @@ typedef struct {
     uint16_t bank, model;
     int16_t  pos[3];
     uint8_t  darken;
+    uint8_t  darken_game;   /* the darken the game's own placement sets (by the drawn level's depth, before R47): objects of several parts, which the game always placed, keep it */
     int      level, shrink;
     uint32_t eye[3];
     int32_t  world[3];   /* the object's own world position (far_inst x, y, z), for the exact-placement check (F117_FAR_EXACT_LOG, R62) */
@@ -126,6 +128,10 @@ typedef struct {
      * copying done on the helper threads. NULL: the host has none. */
     void (*native_commit_range)(void *user, machine_t *m, size_t k0, size_t k1);
     void (*far_air_dot)(void *user, double x, double y, double size, int depth, unsigned unit, unsigned colour_word);
+    /* native_batch again for the picks flagged in elig only, after the game has placed a pick itself (which can refresh that model's template, so that picks the first batch declined as
+     * stale can now be made exactly as native would): the picks not flagged keep their results. NULL: the host has none. */
+    int  (*native_rebatch)(void *user, machine_t *m, const rerun_native *spec, const unsigned char *elig, size_t n, unsigned char *took);
+    int (*end_hold)(void *user);  /* finish an already drawn main view without starting another */
 } rerun_collector;
 void rerun_set_collector(const rerun_collector *c);   /* NULL clears it */
 /* The copies' view widened to this percent (100 = the game's own): the cull's side planes only, in the copy only. */
@@ -139,6 +145,13 @@ void rerun_flush_overlays(const machine_t *m);   /* m: the machine whose frame i
 void rerun_prof_mark(int label);
 /* The scale difference, in bits (2 per ring), between the unit the object being placed is drawn in and its own ring's: the renderer shrinks its model by that much. */
 int rerun_scale_shift(void);
+int rerun_air_swap(void);       /* F117_AIR_SWAP: an aircraft the loop draws as a model is a dot until its model is big enough to see (R102); 0 off */
+int rerun_air_hold_take(int *id, int *unit);  /* the aircraft model just chosen by the loop: its depth (z', the units of the game's [DEBE] << 3); *id its held dot (0 none), *unit its unit. Clears them */
+void rerun_air_hold_cancel(int id);   /* the model is big enough: its held dot is not drawn */
+void rerun_air_hold_centre(int id, double x, double y);   /* the model's drawn centre, game pixels: the held dot glides onto it */
+int rerun_air_hold_would_cull(int id, machine_t *m);   /* the model was drawn only because the copy lifted the far limits (R102): not to be shown */
+void rerun_air_held_release(const machine_t *m);   /* the HUD pass: held dots not cancelled become far dots (call before rerun_flush_overlays) */
+int rerun_far_darken(void);   /* while the copy's far scenery has the game place a pick: that pick's darkening byte by its true depth (R47); else -1 */
 
 /* R61: identify a HUD marker line from the original clipping call's stack.
  * Returns its B5DC caller, or zero for unrelated/fixed HUD geometry.

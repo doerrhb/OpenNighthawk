@@ -325,9 +325,42 @@ static int draw_panel_item(drawlist *d, const hud_panel_item *it, const int32_t 
 /* ---- the moving map's arrow ('m', then its entry-73 blit) ----------------------------------------------------------- */
 static int g_map_triangle;
 static int g_marker_size = 100, g_marker_angle = 40;
+static double g_marker_outline = 0;       /* R104: the dark outline round the triangle, in game pixels (0, the default: none; owner 11 Dec) */
 
 void hud_overlay_map_marker_size(int percent) { g_marker_size = percent < 25 ? 25 : percent > 400 ? 400 : percent; }
 void hud_overlay_map_marker_angle(int degrees) { g_marker_angle = degrees < 10 ? 10 : degrees > 120 ? 120 : degrees; }
+void hud_overlay_map_marker_outline(double game_pixels) { g_marker_outline = game_pixels < 0 ? 0 : game_pixels > 4 ? 4 : game_pixels; }
+
+/* R104 (owner 11 Dec): the outline's colour is set in RGB, black by default. The fine picture holds palette entries, so the entry nearest
+ * the colour in the presented frame's palette is drawn (owner's choice: it then fades with the cockpit). Ties go to the lowest entry, so
+ * black is entry 0 whenever entry 0 is black, as before the setting. Worked out on the main thread when the palette or the colour changes;
+ * the replay reads one int. */
+static uint32_t g_outline_rgb;
+static uint8_t g_outline_pal[768];
+static int g_outline_have_pal;
+static volatile int g_outline_index;
+static void outline_pick(void)
+{
+    if (!g_outline_have_pal) return;
+    const int r = (int)(g_outline_rgb >> 16 & 255), g = (int)(g_outline_rgb >> 8 & 255), b = (int)(g_outline_rgb & 255);
+    long best = -1;
+    int at = 0;
+    for (int i = 0; i < 256; i++) {
+        const uint8_t *p = &g_outline_pal[i * 3];
+        const int dr = (p[0] << 2 | p[0] >> 4) - r, dg = (p[1] << 2 | p[1] >> 4) - g, db = (p[2] << 2 | p[2] >> 4) - b;
+        const long e = 2L * dr * dr + 4L * dg * dg + 3L * db * db;
+        if (best < 0 || e < best) { best = e; at = i; }
+    }
+    g_outline_index = at;
+}
+void hud_overlay_map_marker_outline_colour(uint32_t rgb) { g_outline_rgb = rgb & 0xFFFFFFu; outline_pick(); }
+void hud_overlay_note_palette(const uint8_t *dac)
+{
+    if (!dac || (g_outline_have_pal && !memcmp(g_outline_pal, dac, sizeof g_outline_pal))) return;
+    memcpy(g_outline_pal, dac, sizeof g_outline_pal);
+    g_outline_have_pal = 1;
+    outline_pick();
+}
 
 void hud_overlay_map_triangle(int on)
 {
@@ -338,20 +371,10 @@ void hud_overlay_map_triangle(int on)
 /* A solid isosceles triangle, its nose along the heading, the middle of its length on (cx, cy) in cells. The shape is set
  * in screen proportions: a cell is 1.2 times as tall as it is wide. The sprite is 3 cells long, so 3.6 of its widths. The map's
  * own window clips it, as the game's copy of the window to the screen clips the sprite. */
-static void draw_map_triangle(const canvas *c, double cx, double cy, double hdg, int colour)
+static void fill_map_triangle(const canvas *c, const double x[3], const double y[3], int colour, int cl, int ct, int cr, int cb)
 {
-    enum { MAP_L = 74, MAP_T = 110, MAP_R = 151, MAP_B = 170 };
-    const double half = 1.8 * g_marker_size / 100.0, wide = 2 * half * tan(g_marker_angle * (3.141592653589793 / 360.0));
-    const double shape[3][2] = { { 0, half }, { wide, -half }, { -wide, -half } };      /* right of the heading, along it; in cell widths */
-    const int N = c->n, cl = MAP_L * N, ct = MAP_T * N, cr = MAP_R * N, cb = MAP_B * N;
-    const double a = hdg * (6.283185307179586 / 65536.0), sn = sin(a), cs = cos(a);
-    double x[3], y[3], top = 1e9, bottom = -1e9;
-    for (int k = 0; k < 3; k++) {
-        x[k] = (cx + shape[k][0] * cs + shape[k][1] * sn) * N;
-        y[k] = (cy + (shape[k][0] * sn - shape[k][1] * cs) / 1.2) * N;
-        if (y[k] < top) top = y[k];
-        if (y[k] > bottom) bottom = y[k];
-    }
+    double top = 1e9, bottom = -1e9;
+    for (int k = 0; k < 3; k++) { if (y[k] < top) top = y[k]; if (y[k] > bottom) bottom = y[k]; }
     for (int row = (int)ceil(top - 0.5); row + 0.5 < bottom; row++) {                        /* each fine row: between the two edges its centre crosses */
         double l = 1e9, r = -1e9;
         for (int k = 0; k < 3; k++) {
@@ -363,6 +386,38 @@ static void draw_map_triangle(const canvas *c, double cx, double cy, double hdg,
         }
         if (r > l) fill_rect(c, l, row, r, row + 1, colour, cl, ct, cr, cb);
     }
+}
+
+/* R104 (GitHub #5, owner 11 Dec): zoomed in, the route's first leg is drawn white (pen 0Fh, VGAME 09216) and the triangle, white too, was lost on it, in
+ * the original as well. With g_marker_outline above 0 the triangle is drawn over another (g_outline_index: black by default) whose every edge lies that many game pixels
+ * further out, so the band is as wide along each edge and the corners stay sharp (owner, 14:42). The offset is taken in fine pixels, as they are shown:
+ * the triangle scaled about its incentre by (inradius + band) / inradius. */
+static void fill_map_outline(const canvas *c, const double x[3], const double y[3], double band, int colour, int cl, int ct, int cr, int cb)
+{
+    double len[3], per = 0;
+    for (int k = 0; k < 3; k++) { const int a = (k + 1) % 3, b = (k + 2) % 3; len[k] = hypot(x[a] - x[b], y[a] - y[b]); per += len[k]; }
+    const double area = fabs((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0])) / 2;
+    if (!(per > 0 && area > 0)) return;
+    const double ix = (len[0] * x[0] + len[1] * x[1] + len[2] * x[2]) / per, iy = (len[0] * y[0] + len[1] * y[1] + len[2] * y[2]) / per;
+    const double rin = 2 * area / per, grow = (rin + band) / rin;
+    double ox[3], oy[3];
+    for (int k = 0; k < 3; k++) { ox[k] = ix + (x[k] - ix) * grow; oy[k] = iy + (y[k] - iy) * grow; }
+    fill_map_triangle(c, ox, oy, colour, cl, ct, cr, cb);
+}
+static void draw_map_triangle(const canvas *c, double cx, double cy, double hdg, int colour)
+{
+    enum { MAP_L = 74, MAP_T = 110, MAP_R = 151, MAP_B = 170 };
+    const double half = 1.8 * g_marker_size / 100.0, wide = 2 * half * tan(g_marker_angle * (3.141592653589793 / 360.0));
+    const double shape[3][2] = { { 0, half }, { wide, -half }, { -wide, -half } };      /* right of the heading, along it; in cell widths */
+    const int N = c->n, cl = MAP_L * N, ct = MAP_T * N, cr = MAP_R * N, cb = MAP_B * N;
+    const double a = hdg * (6.283185307179586 / 65536.0), sn = sin(a), cs = cos(a);
+    double x[3], y[3];
+    for (int k = 0; k < 3; k++) {
+        x[k] = (cx + shape[k][0] * cs + shape[k][1] * sn) * N;
+        y[k] = (cy + (shape[k][0] * sn - shape[k][1] * cs) / 1.2) * N;
+    }
+    if (g_marker_outline > 0) fill_map_outline(c, x, y, g_marker_outline * N, g_outline_index, cl, ct, cr, cb);
+    fill_map_triangle(c, x, y, colour, cl, ct, cr, cb);
 }
 
 static int draw_map_arrow(drawlist *d, const int32_t *v, int n)
@@ -408,7 +463,7 @@ static void draw_map_arc(const canvas *c, const int32_t *q, int width, int cl, i
 
 /* Every moving mark on the cockpit map, on the display, in the order the game draws them, the player's marker last.
  * A dot covers the cells of its position rounded down, so on average it starts half a cell before the position. */
-static void draw_map_marks(drawlist *d, const int32_t *v, int n)
+static void draw_map_marks(drawlist *d, char kind, const int32_t *v, int n)
 {
     if (n < MW_HEAD || v[MW_COUNT] < 0 || n < MW_HEAD + MM_N * v[MW_COUNT]) return;
     drawlist_page *p = drawlist_page_of(d, (uint16_t)v[MW_SEG]);
@@ -432,10 +487,22 @@ static void draw_map_marks(drawlist *d, const int32_t *v, int n)
         map_marks_screen(v, q[MM_X1] / 256.0, q[MM_Y1] / 256.0, &x1, &y1);
         thick_line(&c, x0 * N, y0 * N, x1 * N, y1 * N, d->line_width ? d->line_width : N, q[MM_COLOUR], cl, ct, cr, cb);
     }
+    /* R104 (owner 11 Dec): the triangle stays on top. The legs and arcs of an arcs record are drawn straight onto the display, over the map
+     * the page already shows, whose triangle they crossed (the route's white first leg broke its outline): that triangle is drawn again after them. */
+    hud_ov *o = &d->hud;
+    int slot = o->tri[0].colour && o->tri[0].seg == v[MW_SEG] ? 0 : o->tri[1].colour && o->tri[1].seg == v[MW_SEG] ? 1 : -1;
+    if (kind == MAP_ARCS_RECORD) {
+        if (slot >= 0) draw_map_triangle(&c, o->tri[slot].x, o->tri[slot].y, o->tri[slot].hdg, o->tri[slot].colour);
+        return;
+    }
+    if (slot < 0) slot = !o->tri[0].colour ? 0 : 1;
+    o->tri[slot].seg = v[MW_SEG];
+    o->tri[slot].colour = v[MW_COLOUR];
     if (v[MW_COLOUR]) {
         double x, y;
         map_marks_screen(v, v[MW_X] / 256.0, v[MW_Y] / 256.0, &x, &y);
         draw_map_triangle(&c, x, y, v[MW_HDG] / 256.0, v[MW_COLOUR]);
+        o->tri[slot].x = x; o->tri[slot].y = y; o->tri[slot].hdg = v[MW_HDG] / 256.0;
     }
 }
 
@@ -443,8 +510,8 @@ int hud_overlay_hook(drawlist *d, char kind, const int32_t *v, int n)
 {
     hud_ov *o = &d->hud;
     const int marks = g_map_triangle && d->n > 1 && hud_overlay_enabled();
-    if (marks && kind == MAP_MARKS_RECORD) { o->marks = 1; draw_map_marks(d, v, n); return 1; }
-    if (marks && kind == MAP_ARCS_RECORD) { draw_map_marks(d, v, n); return 1; }
+    if (marks && kind == MAP_MARKS_RECORD) { o->marks = 1; draw_map_marks(d, kind, v, n); return 1; }
+    if (marks && kind == MAP_ARCS_RECORD) { draw_map_marks(d, kind, v, n); return 1; }
     if (marks && kind == 'N' && n == 8 && v[7] == MAP_MARK_LINE_MAGIC) { run_without_fine(d, kind, v, n); return 1; }
     switch (kind) {
     case 'P':

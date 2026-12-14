@@ -29,6 +29,38 @@ int main(void)
         for (int i = 0; i < n; ++i) CHECK(strlen(settings_description(defs[i].key)) > 20);
     }
 
+    {
+        int m = find("music-volume"), e = find("effects-volume"), v = find("speech-volume");
+        CHECK(m >= 0 && e >= 0 && v >= 0);
+        settings_load(&s, "");
+        CHECK(s.value[m] == 100 && s.value[e] == 100 && s.value[v] == 100);
+        s.value[m] = 0;
+        s.value[e] = 37;
+        s.value[v] = 99;
+        CHECK(!settings_needs_restart(&s));
+        char *ini = settings_apply(&s, "");
+        CHECK(ini);
+        settings_load(&s, ini);
+        free(ini);
+        CHECK(s.value[m] == 0 && s.value[e] == 37 && s.value[v] == 99);
+    }
+
+    {
+        const int h = find("high-refresh");
+        CHECK(h >= 0);
+        settings_load(&s, "");
+        CHECK(s.value[h] == 0);
+        settings_load(&s, "high-refresh = auto\n");
+        CHECK(s.value[h] == 1);
+        s.value[h] = 2;
+        CHECK(settings_needs_restart(&s));
+        char *ini = settings_apply(&s, "");
+        CHECK(ini);
+        settings_load(&s, ini);
+        free(ini);
+        CHECK(s.value[h] == 2);
+    }
+
     /* the colour-blind aid is a menu row with its four choices, off first */
     {
         const int cb = find("colourblind");
@@ -44,7 +76,7 @@ int main(void)
         const char *const crt_keys[] = { "crt", "crt-scanlines", "crt-lines", "crt-beam", "crt-mask", "crt-mask-type", "crt-brightness", "crt-glow", "crt-curve" };
         for (unsigned k = 0; k < sizeof crt_keys / sizeof crt_keys[0]; ++k) {
             const int idx = find(crt_keys[k]);
-            CHECK(idx >= 0 && defs[idx].live && settings_group(crt_keys[k]) == SETTINGS_VIDEO);
+            CHECK(idx >= 0 && defs[idx].live && settings_group(crt_keys[k]) == SETTINGS_FILTERS);
         }
         settings_load(&s, "crt = yes\ncrt-scanlines = 75\ncrt-lines = 400\ncrt-beam = bloom\ncrt-mask-type = slot\ncrt-brightness = 130\ncrt-curve = subtle\n");
         CHECK(!strcmp(settings_value(&s, find("crt")), "yes"));
@@ -59,7 +91,7 @@ int main(void)
     {
         const setting_def *defs = settings_defs(NULL);
         const char *const keys[] = { "subtitle-size", "subtitle-position", "screenshot-note" };
-        for (unsigned k = 0; k < 3; ++k) { const int idx = find(keys[k]); CHECK(idx >= 0 && defs[idx].live && settings_group(keys[k]) == SETTINGS_VIDEO); }
+        for (unsigned k = 0; k < 3; ++k) { const int idx = find(keys[k]); CHECK(idx >= 0 && defs[idx].live && settings_group(keys[k]) == SETTINGS_TEXT); }
         settings_load(&s, "");
         CHECK(!strcmp(settings_value(&s, find("subtitle-size")), "auto"));
         CHECK(!strcmp(settings_value(&s, find("subtitle-position")), "bottom"));
@@ -110,19 +142,22 @@ int main(void)
     CHECK(!strcmp(settings_value(&s, pres), "enhanced"));
     CHECK(!settings_needs_restart(&s));
     CHECK(settings_key_event(&s, SKEY_ESC) && s.page == SETTINGS_MAIN);
-    CHECK(settings_key_event(&s, SKEY_UP) && s.cursor == n + 9);   /* wraps to the last row */
+    CHECK(settings_key_event(&s, SKEY_UP) && s.cursor == n + SETTINGS_QUIT_ROW);   /* wraps to the last row */
     const int main_rows = settings_menu_rows(&s, NULL, 0);
     CHECK(s.top == main_rows - 10);
     for (int k = 0; k < main_rows - 1; k++) settings_key_event(&s, SKEY_UP);
     CHECK(s.cursor == n + 14 && s.top == 0);                       /* and back to the top */
     settings_key_event(&s, SKEY_UP);
-    CHECK(s.cursor == n + 9);
+    CHECK(s.cursor == n + SETTINGS_QUIT_ROW);
     /* Key remapping lives on the Keys tab: the Settings list no longer offers Remap a key, Clear key remaps or the controller-button rows */
     {
         int rows[48];
         const int listed = settings_menu_rows(&s, rows, 48);
         for (int k = 0; k < listed; k++) CHECK(rows[k] != n + 2 && rows[k] != n + 3 && rows[k] != n + 7 && rows[k] != n + 8);
-        CHECK(listed >= 2 && rows[listed - 2] == n + SETTINGS_QUIT_ROW && rows[listed - 1] == n + 9);   /* Quit, then Close last */
+        CHECK(listed >= 2 && rows[listed - 2] == n + 12 && rows[listed - 1] == n + SETTINGS_QUIT_ROW);   /* Reset, then Quit last */
+        int save_at = -1, close_at = -1;
+        for (int k = 0; k < listed; k++) { if (rows[k] == n) save_at = k; if (rows[k] == n + 9) close_at = k; }
+        CHECK(save_at >= 0 && save_at < 10 && close_at >= 0 && close_at < 10);   /* Save and Close are on the first screen */
     }
     /* Quit OpenNighthawk (controller-only exit): drops pending edits as Close does, closes the menu and asks the host to quit */
     {
@@ -399,7 +434,13 @@ int main(void)
         settings_key_event(&s, SKEY_ENTER);
         CHECK(s.page == SETTINGS_AUDIO && s.open);
         count = settings_menu_rows(&s, menu, 48);
-        CHECK(count == 8);
+        s.cursor = find("music-volume");
+        settings_key_event(&s, SKEY_RIGHT);
+        CHECK(s.value[s.cursor] == 100);
+        settings_key_event(&s, SKEY_LEFT);
+        CHECK(s.value[s.cursor] == 99 && s.changed_live);
+        settings_key_event(&s, SKEY_RIGHT);
+        CHECK(count == 12);                     /* eleven audio rows and Back */
         for (int i = 0; i < count - 1; ++i) CHECK(settings_group(defs[menu[i]].key) == SETTINGS_AUDIO);
         settings_key_event(&s, SKEY_ESC);
         settings_reset_defaults(&s);
@@ -451,6 +492,25 @@ int main(void)
         for(int i=1;next[i];i++)CHECK(strcmp(next[i],"--fix") && strcmp(next[i],"--fixes"));free(next);
         settings_set_fix(&s,0,"QUIZ","Optional quiz",1);s.pick_default[0]=0;
         settings_reset_defaults(&s);CHECK(!s.pick_on[0]);
+    }
+    {   /* every text the menu shows fits where it is drawn: help 5 lines of 46, labels 21 columns (x 30..200), values 21 (x 200..370, the
+         * restart star) and never past the panel (24), so nothing is cut off or drawn over another line */
+        int bad = 0, n2;
+        const setting_def *d = settings_defs(&n2);
+        for (int i = 0; i < n2; i++) {
+            const char *help = settings_description(d[i].key);
+            if (settings_text_lines(help, 46) > 5) { printf("help of %s takes %d lines: %s\n", d[i].key, settings_text_lines(help, 46), help); bad++; }
+            if (strlen(d[i].label) > 21) { printf("label of %s is %d columns: %s\n", d[i].key, (int)strlen(d[i].label), d[i].label); bad++; }
+            for (int c = 0; d[i].choices[c]; c++) {
+                const int len = (int)strlen(d[i].choices[c]) + 4;
+                if (len > (d[i].live ? 24 : 21)) { printf("value of %s is %d columns: < %s >\n", d[i].key, len, d[i].choices[c]); bad++; }
+            }
+        }
+        for (int a = 0; a <= SETTINGS_TEXT_ROW; a++)
+            if (settings_text_lines(settings_action_help(a), 46) > 5) { printf("help of action %d takes %d lines: %s\n", a, settings_text_lines(settings_action_help(a), 46), settings_action_help(a)); bad++; }
+        for (int t = 0; t < SETTINGS_TEXTS; t++)
+            if (settings_text_lines(settings_description(settings_text_key(t)), 46) > 5) { printf("help of folder %s is too long\n", settings_text_key(t)); bad++; }
+        CHECK(bad == 0);
     }
     puts("settings menu passes");
     return 0;

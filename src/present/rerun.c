@@ -4,6 +4,8 @@
 #include "drawlist.h"
 #include "map_marks.h"
 #include "tls.h"
+#include "farsort.h"
+extern unsigned g_decl[6];     /* remaster_live.c: why the native batch declined a pick (diagnostic) */
 #include "observe.h"
 #include "../recomp/recomp_rt.h"
 #include "../fixes/fixes.h"
@@ -27,6 +29,7 @@ void rerun_snap_take(rerun_snap *s, const machine_t *m)
     s->m = *m;
     memcpy(s->mem, m->mem, MEM_SIZE);
     fixes_pending_save(s->fix_pending);
+    s->held = 0;
     s->valid = 1;
 }
 
@@ -44,6 +47,7 @@ void rerun_snap_swap(rerun_snap *a, rerun_snap *b)
     uint8_t *mem = a->mem; a->mem = b->mem; b->mem = mem;
     void *fix_pending = a->fix_pending; a->fix_pending = b->fix_pending; b->fix_pending = fix_pending;
     const int valid = a->valid; a->valid = b->valid; b->valid = valid;
+    const int held = a->held; a->held = b->held; b->held = held;
 }
 
 void rerun_list_free(rerun_list *l)
@@ -55,8 +59,10 @@ void rerun_list_free(rerun_list *l)
 
 /* ---- the copy's observer ------------------------------------------------- */
 
-static rerun_list *g_out;
-static int g_done;            /* the frame closed: a phase after the present */
+static F117_TLS rerun_list *g_out;
+static F117_TLS int g_done;            /* the frame closed: a phase after the present */
+static int g_end_at_present;
+static rerun_collector g_collector;
 
 static void append(char kind, uint64_t icount, const int32_t *v, int n)
 {
@@ -76,7 +82,10 @@ static void append(char kind, uint64_t icount, const int32_t *v, int n)
     p[0] = kind; p[1] = n; p[2] = (int32_t)(uint32_t)icount; p[3] = (int32_t)(uint32_t)(icount >> 32);
     if (n) memcpy(p + 4, v, (size_t)n * sizeof *v);
     g_out->nvals = need;
-    if (kind == 'D' && n >= 1 && v[0] == 44) g_out->presented = 1;
+    if (kind == 'D' && n >= 1 && v[0] == 44) {
+        g_out->presented = 1;
+        if (g_end_at_present && g_collector.end_hold && g_collector.end_hold(g_collector.user)) g_done = 1;
+    }
 }
 
 static void on_vertex(void *u, uint64_t icount, const int32_t xf[3], const int32_t px[2], int range, uint16_t xf_at, uint16_t px_at)
@@ -89,7 +98,7 @@ static void on_vertex(void *u, uint64_t icount, const int32_t xf[3], const int32
 static unsigned marker_audit_prim(uint64_t icount, char kind, const int32_t *v, int n);
 static int marker_audit_on(void);
 static const machine_t *rerun_marker_copy_machine(void);
-static machine_t g_copy;
+static F117_TLS machine_t g_copy;
 static int map_prim(uint64_t icount, char kind, const int32_t *v, int n)      /* the cockpit map's marks (map_marks.h) */
 {
     int32_t mark[8];
@@ -128,14 +137,14 @@ static f117_observer g_copy_audit_obs;
 
 /* ---- the copy -------------------------------------------------------------- */
 
-static machine_t g_copy;
-static uint8_t  *g_copy_mem;
-static void     *g_pending;
-static void     *g_fix_pending;
-static void     *g_fix_after;
-static machine_t g_before;
-static uint8_t *g_before_mem;
-static int g_blocked;
+static F117_TLS machine_t g_copy;
+static F117_TLS uint8_t  *g_copy_mem;
+static F117_TLS void     *g_pending;
+static F117_TLS void     *g_fix_pending;
+static F117_TLS void     *g_fix_after;
+static F117_TLS machine_t g_before;
+static F117_TLS uint8_t *g_before_mem;
+static F117_TLS int g_blocked;
 
 /* No DOS operation, including a chained call to its native stub, may touch
  * the host from a speculative draw. BIOS/device operations use the copy. */
@@ -363,7 +372,7 @@ static int g_wide_pct;   /* defined below (rerun_set_wide) */
  * units). A missile one to four map units from the eye, interpolated between two steps and rounded to a whole map unit, snapped by up to
  * half a unit against a camera that moves smoothly in scene units: the owner's jittery missile (25 Nov 23:27). The restricted copy keeps
  * each reposed slot's exact position in scene units here and hands it to BB0D in place of the rounded one. */
-static int g_proj_k = -1;      /* the render copy's BB0D hook (the wide copy): the same exact position for every picture copy, not only the restricted one */
+static F117_TLS int g_proj_k = -1;      /* the render copy's BB0D hook (the wide copy): the same exact position for every picture copy, not only the restricted one */
 static int projectile_exact_exec(machine_t *m)
 {
     cpu_t *c = &m->cpu;
@@ -408,8 +417,8 @@ static int projectile_copy_exec(void *user, machine_t *m, unsigned hook)
          * margins, or at up to twice the game's distance, is drawn as a model there. This copy makes the same call with
          * the same matrix, or it would drop a missile the step scenes drew and the picture would switch between the
          * two (owner, 25 Nov 23:27). The matrix is the game's own again when the call returns. */
-        static int16_t saved[9];
-        static int have_saved;
+        static F117_TLS int16_t saved[9];
+        static F117_TLS int have_saved;
         const uint16_t ds = c->seg[S_DS];
         if (c->ip == 0xB5DC && rd16(m->mem, c->seg[S_SS], c->r[R_SP]) == 0x9D89) {
             const int reach = air_reach();
@@ -540,7 +549,6 @@ int rerun_draw_projectiles(const rerun_snap *a, const rerun_snap *b, double t,
     return result == RUN_TRAP;
 }
 
-static rerun_collector g_collector;
 void rerun_set_collector(const rerun_collector *c)
 {
     if (c) g_collector = *c; else memset(&g_collector, 0, sizeof g_collector);
@@ -598,7 +606,7 @@ static int64_t cell_scaled(int level, uint32_t v)
 }
 static int cell_base(int level, uint32_t v) { return (int)(cell_scaled(level, v) >> 12); }
 extern F117_TLS int remaster_prim_source;     /* remaster_scene.c: which placement is emitting primitives (diagnostic, F117_PRIM_HIST) */
-static int g_walk_k = -1;               /* the copy's own exec-hook index: set in rerun_begin before the job runs, read by the copy's hooks (shared on purpose) */
+static F117_TLS int g_walk_k = -1;               /* the copy's own exec-hook index: set in rerun_begin before the job runs, read by the copy's hooks (shared on purpose) */
 /* The copy's far-scenery placement is running (rerun_extra_active). Per thread: with the copy on its own thread (F117_COPY_THREAD=1) a shared flag let the
  * live machine's model hook see the copy's placement as its own, so the live game skipped drawing a model's faces (remaster_live_exec pops the return:
  * less work, ahead in the same clocks, a different screen and machine hash; the copy thread's parity race, slice 307, 24 Nov). */
@@ -627,11 +635,11 @@ static int air_reach(void)
     if (env == -2) { const char *e = getenv("F117_WIDE_AIR_REACH"); env = e ? (atoi(e) < 100 ? 100 : atoi(e)) : -1; }
     return env > 0 ? env : g_distance > 0 ? 200 : 100;
 }
-static unsigned g_walk_calls;
+static F117_TLS unsigned g_walk_calls;
 enum { PROF_MARKS = 8 };
 static int g_prof = -1;
-static uint64_t g_prof_ic[PROF_MARKS]; static double g_prof_ms[PROF_MARKS]; static int g_prof_set[PROF_MARKS];
-static machine_t *g_prof_m;
+static F117_TLS uint64_t g_prof_ic[PROF_MARKS]; static F117_TLS double g_prof_ms[PROF_MARKS]; static F117_TLS int g_prof_set[PROF_MARKS];
+static F117_TLS machine_t *g_prof_m;
 static double walk_ms(void);
 static void rerun_yield_point(void);
 void rerun_prof_mark(int label)
@@ -879,6 +887,67 @@ static far_inst *g_inst; static size_t g_ninst, g_cap_inst; static uint64_t g_wo
  * objects start, with one more entry at the end. */
 static uint32_t *g_cell_first[5]; static int g_cell_lo[5], g_cell_side[5];
 F117_TLS static int g_scale_shift;
+F117_TLS static int g_air_hold, g_air_hold_id, g_air_hold_unit;   /* R102: the depth and held dot of the aircraft whose model the loop is about to place (rerun_air_hold_take) */
+int rerun_air_hold_take(int *id, int *unit) { const int d = g_air_hold; *id = g_air_hold_id; *unit = g_air_hold_unit; g_air_hold = 0; g_air_hold_id = 0; return d; }
+/* R102 (owner, 10 Dec 23:15, after the first try kept the dot under the model: "Can't we do a clean swap from dot to model?"): at 4K the model the game
+ * swaps in at its dot depth is a few dark screen pixels or none (the game's own drawer emits nothing for it at first, the Original too: long2 13.790 to
+ * 13.885 G shows no pixel of it), so the dot vanished and nothing showed for over a second. An aircraft the loop draws as a model (the game's choice or the
+ * Remastered reach) keeps its far dot, the same white dot from the same projection as beyond the game's swap (far_air_project), held until the frame's HUD
+ * pass; the renderer cancels it (rerun_air_hold_cancel) and draws the model instead once a face of the model covers F117_AIR_SWAP_PX square game pixels
+ * (default 0, any face; remaster_live.c air_model_or_dot; then latched); a smaller model's faces are dropped. Never both. F117_AIR_SWAP=0: as before (the reach's models keep the game's
+ * dot as well, R72 A9; the game's own models are drawn at any size). */
+int rerun_air_swap(void) { static int on = -1; if (on < 0) { const char *e = getenv("F117_AIR_SWAP"); on = !(e && atoi(e) == 0); } return on; }
+static F117_TLS struct { int id, unit, range, cancelled, would_cull, would_cull_set, have_centre; double cx, cy; machine_t *m; } g_air_held[32];
+static F117_TLS int g_air_nheld, g_air_held_seq;
+void rerun_air_hold_cancel(int id) { for (int k = 0; k < g_air_nheld; k++) if (g_air_held[k].id == id) g_air_held[k].cancelled = 1; }
+void rerun_air_hold_centre(int id, double x, double y) { for (int k = 0; k < g_air_nheld; k++) if (g_air_held[k].id == id) { g_air_held[k].have_centre = 1; g_air_held[k].cx = x; g_air_held[k].cy = y; } }
+/* R102, the lift (F117_AIR_LIFT, default on; 0 off): after the game's swap the aircraft loop places the model, but VGAME E3BF culls it past the object far
+ * limits (matched.c camera_cull: the z high word beyond [48E6] or past the class's [48F6 + 2 * [49AA]], the range metric [49A8] beyond [48E6]), so the game
+ * draws nothing of it (long2 13.796 to 13.883 G). For a held aircraft the render copy lifts both limits for that one call (BB0D from 9B0E) and puts them back
+ * at the next point test (B5DC: every later aircraft, projectile and flare passes it first), the HUD pass or the next frame. The model the game then draws is
+ * not shown: the renderer takes its drawn centre (rerun_air_hold_centre) and drops it while the saved limits would have culled it, so the held dot can glide
+ * onto the place the model appears. Only the copy's memory is touched; the game is not. */
+F117_TLS static int g_lift_on, g_lift_id; F117_TLS static machine_t *g_lift_m; F117_TLS static uint16_t g_lift_save[9];
+static int air_lift_enabled(void) { static int on = -1; if (on < 0) { const char *e = getenv("F117_AIR_LIFT"); on = !(e && atoi(e) == 0); } return on; }
+static void air_lift(machine_t *m, int id)
+{
+    if (g_lift_on) return;
+    const uint16_t ds = m->cpu.seg[S_DS];
+    g_lift_save[0] = rd16(m->mem, ds, 0x48E6);
+    for (int i = 0; i < 8; i++) g_lift_save[1 + i] = rd16(m->mem, ds, (uint16_t)(0x48F6 + 2 * i));
+    wr16(m->mem, ds, 0x48E6, 0x7FFF);
+    for (int i = 0; i < 8; i++) wr16(m->mem, ds, (uint16_t)(0x48F6 + 2 * i), 0x8000);
+    g_lift_on = 1; g_lift_id = id; g_lift_m = m;
+}
+static int air_would_cull(machine_t *m)               /* E3BF's tests with the saved limits, on what it left: z at 4990 (high word 4992), class 49AA, metric 49A8 */
+{
+    const uint16_t ds = m->cpu.seg[S_DS];
+    const int16_t di = (int16_t)rd16(m->mem, ds, 0x4992);
+    {   static int fl = -1; if (fl < 0) fl = getenv("F117_AIR_REC_LOG") != NULL;
+        if (fl) fprintf(stderr, "[air-lift] clock %llu z hi %d class %u limit %d class limit %d metric %d | z %08X x %08X y %08X\n", (unsigned long long)m->cpu.icount, di, rd16(m->mem, ds, 0x49AA) & 7,
+                        (int16_t)g_lift_save[0], (int16_t)g_lift_save[1 + (rd16(m->mem, ds, 0x49AA) & 7)], (int16_t)rd16(m->mem, ds, 0x49A8),
+                        (unsigned)rd16(m->mem, ds, 0x4992) << 16 | rd16(m->mem, ds, 0x4990), (unsigned)rd16(m->mem, ds, 0x498A) << 16 | rd16(m->mem, ds, 0x4988), (unsigned)rd16(m->mem, ds, 0x498E) << 16 | rd16(m->mem, ds, 0x498C)); }
+    if (di > (int16_t)g_lift_save[0]) return 1;
+    if (di < (int16_t)g_lift_save[1 + (rd16(m->mem, ds, 0x49AA) & 7)]) return 1;
+    return (int16_t)rd16(m->mem, ds, 0x49A8) > (int16_t)g_lift_save[0];
+}
+static void air_unlift(machine_t *m)
+{
+    if (!g_lift_on || (m && g_lift_m != m)) return;
+    const uint16_t ds = g_lift_m->cpu.seg[S_DS];
+    const int wc = air_would_cull(g_lift_m);
+    for (int k = 0; k < g_air_nheld; k++) if (g_air_held[k].id == g_lift_id && !g_air_held[k].would_cull_set) { g_air_held[k].would_cull = wc; g_air_held[k].would_cull_set = 1; }
+    wr16(g_lift_m->mem, ds, 0x48E6, g_lift_save[0]);
+    for (int i = 0; i < 8; i++) wr16(g_lift_m->mem, ds, (uint16_t)(0x48F6 + 2 * i), g_lift_save[1 + i]);
+    g_lift_on = 0;
+}
+int rerun_air_hold_would_cull(int id, machine_t *m)
+{
+    for (int k = 0; k < g_air_nheld; k++) if (g_air_held[k].id == id && g_air_held[k].would_cull_set) return g_air_held[k].would_cull;
+    return g_lift_on && g_lift_id == id ? air_would_cull(m) : 0;
+}
+F117_TLS static int g_far_darken = -1;   /* the far pick being placed by the game: its R47 darkening byte (by the depth in its own ring), for F117_FAR_FADE_ALL */
+int rerun_far_darken(void) { return g_far_darken; }
 int rerun_scale_shift(void) { return g_scale_shift ? g_scale_shift : (g_coarse_busy ? 2 : 0); }
 
 static uint64_t world_key(const machine_t *m, uint16_t ds)
@@ -1045,7 +1114,7 @@ static int far_override(const machine_t *m, uint16_t ds, const far_inst *f)
     return -1;
 }
 
-typedef struct { int idx, level, ring; uint32_t distance_squared; int16_t x, y, z, ox, oy, oz; uint16_t model; uint8_t darken; uint8_t own, defers; int8_t own_k; uint8_t entry; } far_pick;
+typedef struct { int idx, level, ring; uint32_t distance_squared; int16_t x, y, z, ox, oy, oz; uint16_t model; uint8_t darken, darken_game; uint8_t own, defers; int8_t own_k; uint8_t entry; } far_pick;
 static int g_order_own;
 static int far_pick_cmp(const void *a, const void *b)
 {
@@ -1065,15 +1134,70 @@ static int far_pick_cmp(const void *a, const void *b)
 static int g_pick_fast = -1;                      /* the Far object order setting: 0 exact (qsort), 1 fast (radix); -1 not set: F117_PICK_RADIX decides */
 void rerun_set_pick_order(int fast) { g_pick_fast = fast ? 1 : 0; }
 
+/* Whether the exact fast sort below will order the picks (then far_sort_exact can also give the permutation). */
+static int far_sort_exact_on(size_t n)
+{
+    if (g_pick_fast < 0) g_pick_fast = getenv("F117_PICK_RADIX") != NULL;        /* the Far object order setting wins once it has been set */
+    /* The exact order, fast (R101): the platform qsort's own algorithm on compact records (farsort.h), checked against the platform's qsort before its first use.
+     * F117_PICK_QSORT=1 keeps the qsort call itself (to compare the two). */
+    static int exact = -1;
+    if (exact < 0) { const char *e = getenv("F117_PICK_QSORT"); exact = !(e && atoi(e)) && farsort_selfcheck(); }
+    return !g_pick_fast && !g_order_own && n <= 0x7FFFFFFF && exact;
+}
+/* The picks in the exact order; perm (if not NULL) gets each sorted place's index before the sort. 0: not done (no memory), the picks untouched. */
+static int far_sort_exact(far_pick *p, size_t n, uint32_t *perm)
+{
+    static F117_TLS farsort_rec *rec; static F117_TLS far_pick *out; static F117_TLS size_t rcap;
+    if (rcap < n) {
+        farsort_rec *r2 = (farsort_rec *)realloc(rec, n * sizeof *rec); if (r2) rec = r2;
+        far_pick *o2 = (far_pick *)realloc(out, n * sizeof *out); if (o2) out = o2;
+        rcap = rec && out ? n : 0;
+    }
+    if (rcap < n) return 0;
+    for (size_t i = 0; i < n; i++) { rec[i].key = ((uint64_t)(uint32_t)p[i].level << 32) | p[i].distance_squared; rec[i].idx = (uint32_t)i; }
+    farsort_exact(rec, n);
+    for (size_t i = 0; i < n; i++) out[i] = p[rec[i].idx];
+    memcpy(p, out, n * sizeof *p);
+    if (perm) for (size_t i = 0; i < n; i++) perm[i] = rec[i].idx;
+    return 1;
+}
+
+/* The sort as the calling thread's share of the batch (F117_FAR_SORT_OVERLAP). */
+typedef struct { far_pick *p; size_t n; uint32_t *perm; int ran, ok; double ms; } far_sort_job;
+static void far_sort_job_run(void *arg)
+{
+    far_sort_job *j = (far_sort_job *)arg;
+    const double t0 = walk_ms();
+    j->ok = far_sort_exact(j->p, j->n, j->perm);
+    j->ms = walk_ms() - t0;
+    j->ran = 1;
+}
+/* The batch's inputs and results, made in the picks' order before the sort, in the sorted order: place k gets what was at perm[k]. */
+static int far_permute_batch(const uint32_t *perm, size_t n, rerun_native *spec, unsigned char *elig, unsigned char *took)
+{
+    static F117_TLS rerun_native *ts; static F117_TLS unsigned char *te, *tt; static F117_TLS size_t cap;
+    if (n > cap) {
+        rerun_native *a = (rerun_native *)realloc(ts, n * sizeof *a); if (a) ts = a;
+        unsigned char *b = (unsigned char *)realloc(te, n); if (b) te = b;
+        unsigned char *c = (unsigned char *)realloc(tt, n); if (c) tt = c;
+        if (!a || !b || !c) return 0;
+        cap = n;
+    }
+    for (size_t k = 0; k < n; k++) { ts[k] = spec[perm[k]]; te[k] = elig[perm[k]]; tt[k] = took[perm[k]]; }
+    memcpy(spec, ts, n * sizeof *ts); memcpy(elig, te, n); memcpy(took, tt, n);
+    return 1;
+}
+
 static void far_sort_picks(far_pick *p, size_t n)
 {
-    static far_pick *tmp; static size_t cap;
+    static F117_TLS far_pick *tmp; static F117_TLS size_t cap;
     if (g_pick_fast < 0) g_pick_fast = getenv("F117_PICK_RADIX") != NULL;        /* the Far object order setting wins once it has been set */
     const int use_qsort = !g_pick_fast;
     if (n < 2) return;
+    if (far_sort_exact_on(n) && far_sort_exact(p, n, NULL)) return;
     if (use_qsort || n > 0x7FFFFFFF) { qsort(p, n, sizeof *p, far_pick_cmp); return; }
     if (cap < n) { far_pick *q = (far_pick *)realloc(tmp, n * sizeof *tmp); if (!q) { qsort(p, n, sizeof *p, far_pick_cmp); return; } tmp = q; cap = n; }
-    static unsigned count[2048];
+    static F117_TLS unsigned count[2048];
     far_pick *from = p, *to = tmp;
     for (int pass = 0; pass < 4; pass++) {
         const int buckets = pass == 3 ? 4 : 2048;
@@ -1190,6 +1314,7 @@ static void far_choose_row(const choose_ctx *cc, const choose_ring *rg, int64_t 
                     zf = (int16_t)(own > 32767 ? 32767 : own);
                 }
                 pk.darken = far_detail(m, ds, zf, klass & 7u);
+                pk.darken_game = far_detail(m, ds, zh, klass & 7u);   /* the game's own, by the drawn level's depth: what its placement of the object sets */
             }
             /* The comparator groups by ring first, so the ring's scale and
              * the square root do not affect ordering within that group. */
@@ -1267,6 +1392,62 @@ static int far_scenery(machine_t *m)
     rerun_prof_mark(3);
     return rc;
 }
+/* The batch's inputs built, and after the batch put in the sorted order, on the copy's pool (11 Dec, R101 step 4): the same bytes as the loops on one
+ * thread (each place written once, from inputs no part writes), about 0.27 ms off the copy thread at airair's peak. F117_FAR_PREP_PAR=0: one thread. */
+typedef struct { const far_pick *picks; size_t n; uint16_t ds; const uint8_t *mem; const uint32_t *eye; rerun_native *spec; unsigned char *elig; int parts; } far_prep_job;
+static void far_prep_part(void *vj, int part)
+{
+    const far_prep_job *j = (const far_prep_job *)vj;
+    const size_t from = j->n * (size_t)part / (size_t)j->parts, to = j->n * (size_t)(part + 1) / (size_t)j->parts;
+    for (size_t k = from; k < to; k++) {
+        const far_pick *pk = &j->picks[k];
+        const far_inst *f = &g_inst[pk->idx];
+        rerun_native *spec = &j->spec[k];
+        j->elig[k] = !(pk->own && pk->defers);
+        const unsigned bank_idx = (pk->model & 0x7FFF) >> 8;
+        spec->bank = rd16(j->mem, j->ds, (uint16_t)(0xB78A + 2 * bank_idx));
+        spec->model = (uint16_t)(pk->model & 0x7F);
+        spec->pos[0] = (int16_t)(uint16_t)(pk->x - pk->ox);
+        spec->pos[1] = (int16_t)(uint16_t)(pk->z - pk->oz);
+        spec->pos[2] = (int16_t)(uint16_t)(0 - (uint16_t)(pk->y - pk->oy));
+        spec->darken = pk->darken; spec->darken_game = pk->darken_game; spec->level = pk->level; spec->shrink = 2 * (pk->level - f->ring);
+        spec->eye[0] = j->eye[0]; spec->eye[1] = j->eye[1]; spec->eye[2] = j->eye[2];
+        spec->world[0] = f->x; spec->world[1] = f->y; spec->world[2] = f->z;
+    }
+}
+static int far_prep_par_on(size_t n)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("F117_FAR_PREP_PAR"); on = !(e && e[0] == '0'); }
+    return on && g_choose_par && g_choose_parts > 1 && n >= 4096;
+}
+typedef struct { const uint32_t *perm; size_t n; rerun_native *spec, *ts; unsigned char *elig, *took, *te, *tt; int parts, back; } far_perm_job;
+static void far_perm_part(void *vj, int part)
+{
+    const far_perm_job *j = (const far_perm_job *)vj;
+    const size_t from = j->n * (size_t)part / (size_t)j->parts, to = j->n * (size_t)(part + 1) / (size_t)j->parts;
+    if (!j->back) for (size_t k = from; k < to; k++) { j->ts[k] = j->spec[j->perm[k]]; j->te[k] = j->elig[j->perm[k]]; j->tt[k] = j->took[j->perm[k]]; }
+    else { memcpy(j->spec + from, j->ts + from, (to - from) * sizeof *j->ts); memcpy(j->elig + from, j->te + from, to - from); memcpy(j->took + from, j->tt + from, to - from); }
+}
+/* far_permute_batch on the pool: every place gathered first (reads only the old arrays), then copied back. */
+static int far_permute_batch_par(const uint32_t *perm, size_t n, rerun_native *spec, unsigned char *elig, unsigned char *took)
+{
+    if (!far_prep_par_on(n)) return far_permute_batch(perm, n, spec, elig, took);
+    static F117_TLS rerun_native *ts; static F117_TLS unsigned char *te, *tt; static F117_TLS size_t cap;
+    if (n > cap) {
+        rerun_native *a = (rerun_native *)realloc(ts, n * sizeof *a); if (a) ts = a;
+        unsigned char *b = (unsigned char *)realloc(te, n); if (b) te = b;
+        unsigned char *c = (unsigned char *)realloc(tt, n); if (c) tt = c;
+        if (!a || !b || !c) return 0;
+        cap = n;
+    }
+    far_perm_job j = { perm, n, spec, ts, elig, took, te, tt, g_choose_parts, 0 };
+    g_choose_par(far_perm_part, &j, j.parts);
+    j.back = 1;
+    g_choose_par(far_perm_part, &j, j.parts);
+    return 1;
+}
+
 static int far_scenery_body(machine_t *m)
 {
     cpu_t *c = &m->cpu;
@@ -1344,11 +1525,11 @@ static int far_scenery_body(machine_t *m)
         class_by_type[type] = m->mem[(((uint32_t)ds << 4) + (uint16_t)(classes + (model & 0x7F))) & 0xFFFFF];
     }
     /* the picks: each object once, at the finest level where its camera depth is under the game's reach (8191 units; 8000 here) */
-    static far_pick *picks; static size_t pick_cap;
+    static F117_TLS far_pick *picks; static F117_TLS size_t pick_cap;
     size_t npick = 0;
     const int level_lim = 24000, reach = 8000;
     unsigned tr_seen = 0, tr_culled = 0, tr_deep = 0;
-    static choose_row *rows; static choose_buf *bufs; static size_t rows_cap;
+    static F117_TLS choose_row *rows; static F117_TLS choose_buf *bufs; static F117_TLS size_t rows_cap;
     choose_ring rings[4];
     int nrows = 0;
     for (int ring_i = 1; ring_i <= 4; ring_i++) {
@@ -1410,8 +1591,57 @@ static int far_scenery_body(machine_t *m)
         }
     }
     far_yield();       /* a sliced copy can give the display loop its turn between the far scenery's phases too (choosing, sort, the batch were one stretch of 7 to 8 ms that no slice budget could split) */
+    /* R101 step 4 (F117_FAR_SORT_OVERLAP, default on, 0 off): when the helpers will place the picks (the batch below), the calling thread sorts them as its own share of
+     * that batch while the helpers place them unsorted (each pick is made alone, whatever its place), and the results are put in the sorted order after; the commits,
+     * the game's own placements and every number keep the sorted order. Only with the exact sort and when the deferral bits to clear (below) are few enough that
+     * all of them are cleared in any order. */
+    static int par_on = -1;
+    if (par_on < 0) { const char *e = getenv("F117_FAR_PAR"); par_on = e ? atoi(e) != 0 : 1; }
+    static int overlap_on = -1;
+    if (overlap_on < 0) { const char *e = getenv("F117_FAR_SORT_OVERLAP"); overlap_on = !(e && atoi(e) == 0); }
+    int overlap = overlap_on && par_on && g_collector.native && g_collector.native_batch && g_collector.native_commit && npick >= 2048 && far_sort_exact_on(npick);
+    int defer_late = 0;            /* the deferral bits below cleared after the sort (in its order), not before the batch */
+    if (overlap) {
+        /* The bits cleared are the first 256 deferring picks' in the sorted order. Few enough: the same set in any order. More: they are cleared after the sort, which
+         * is the same only if the batch cannot read them: every class byte outside what the helpers read of the data segment (48C4, 4EE6, the pose and template
+         * 7B28 to 7DFF, the part angle words from [7D4E]) and outside every model bank they read. Else no overlap. */
+        unsigned clear = 0; uint32_t lo = 0xFFFFFFFFu, hi = 0;          /* distinct bytes: the loop clears each once, later picks of it find the bit clear */
+        uint16_t distinct[257];
+        static uint32_t stamp[32768], gen;                               /* the byte depends on the model word only: each looked at once a copy */
+        if (++gen == 0) { memset(stamp, 0, sizeof stamp); gen = 1; }
+        for (size_t k = 0; k < npick; k++) {
+            if (picks[k].own || !picks[k].defers) continue;
+            if (stamp[picks[k].model & 0x7FFF] == gen) continue;
+            stamp[picks[k].model & 0x7FFF] = gen;
+            const unsigned bank_idx = (picks[k].model & 0x7FFF) >> 8, idx = picks[k].model & 0x7F;
+            const uint16_t at = (uint16_t)(rd16(m->mem, ds, (uint16_t)(0x0A60 + 2 * bank_idx)) + idx);
+            if (!(m->mem[(((uint32_t)ds << 4) + at) & 0xFFFFF] & 0x80)) continue;
+            if (at < lo) lo = at;
+            if (at > hi) hi = at;
+            unsigned d = 0; while (d < clear && d < 257 && distinct[d] != at) d++;
+            if (d == clear && clear < 257) distinct[clear++] = at;
+        }
+        if (clear > 256) {
+            const uint32_t settings = rd16(m->mem, ds, 0x7D4E);
+            const uint32_t reads[4][2] = { { 0x48C4, 0x48C5 }, { 0x4EE6, 0x4EE7 }, { 0x7B28, 0x7DFF }, { settings, settings + 511 } };
+            int apart = 1;
+            for (int q = 0; q < 4; q++) if (!(hi < reads[q][0] || lo > reads[q][1])) apart = 0;
+            const uint32_t alo = ((uint32_t)ds << 4) + lo, ahi = ((uint32_t)ds << 4) + hi;
+            uint16_t seen[64]; unsigned nseen = 0;
+            for (size_t k = 0; k < npick && apart; k++) {
+                const uint16_t bank = rd16(m->mem, ds, (uint16_t)(0xB78A + 2 * ((picks[k].model & 0x7FFF) >> 8)));
+                unsigned s = 0; while (s < nseen && seen[s] != bank) s++;
+                if (s < nseen) continue;
+                if (nseen < 64) seen[nseen++] = bank; else { apart = 0; break; }
+                const uint32_t b0 = (uint32_t)bank << 4, b1 = b0 + 0xFFFF;
+                if (!(ahi < b0 || alo > b1)) apart = 0;
+            }
+            if (apart) defer_late = 1; else overlap = 0;
+        }
+    }
     const double sort_t0 = walk_ms();
-    far_sort_picks(picks, npick);
+    if (!overlap) far_sort_picks(picks, npick);
+    double sort_ms = walk_ms() - sort_t0;
     far_yield();
     { static double acc; static unsigned nn; acc += walk_ms() - sort_t0; if (++nn % 600 == 0 && getenv("F117_SORT_PROBE")) fprintf(stderr, "[sort] %.3f ms a copy to sort %zu picks\n", acc / nn, npick); }
     {   /* F117_FAR_TRACE=FROM: one line a copy from that clock: the attitude, and what the far scenery chose */
@@ -1432,7 +1662,9 @@ static int far_scenery_body(machine_t *m)
     const uint64_t until = m->run_until, stop = c->stop_at;
     int bad = 0; unsigned native = 0, guest = 0, guest_inel = 0;
     static int stats = -1;
-    if (stats < 0) stats = getenv("F117_WIDE_WALK_STATS") != NULL;
+    static double slow_far_ms = -1;                    /* F117_FAR_SLOW=MS (diagnostic): a line for each copy whose far scenery took longer than MS, with where the time went */
+    if (slow_far_ms < 0) { const char *e = getenv("F117_FAR_SLOW"); slow_far_ms = e ? atof(e) : 0; }
+    if (stats < 0) stats = getenv("F117_WIDE_WALK_STATS") != NULL || slow_far_ms > 0;
     double guest_ms = 0.0;
     /* the walker's frame, as the renderer's hook reads it: the eye longs at BP + 8, BP + 0Ch, BP + 10h */
     for (int i = 0; i < 8; i++) c->r[i] = sv_r[i];
@@ -1448,7 +1680,7 @@ static int far_scenery_body(machine_t *m)
      * banking). In the copy, while the far scenery is placed, those bits are cleared so such an object is drawn at once (the renderer orders by depth),
      * and put back after: the list the game's own frame uses is not touched. */
     struct { uint16_t at; uint8_t was; } nodefer[256]; unsigned n_nodefer = 0;
-    for (size_t k = 0; k < npick && n_nodefer < 256; k++) {
+    for (size_t k = 0; k < npick && n_nodefer < 256 && !defer_late; k++) {     /* (defer_late: below, once the picks are sorted) */
         if (picks[k].own || !picks[k].defers) continue;                /* own cells keep deferral, and selection already read the class bits */
         const unsigned bank_idx = (picks[k].model & 0x7FFF) >> 8, idx = picks[k].model & 0x7F;
         const uint16_t at = (uint16_t)(rd16(m->mem, ds, (uint16_t)(0x0A60 + 2 * bank_idx)) + idx);
@@ -1458,11 +1690,11 @@ static int far_scenery_body(machine_t *m)
         *p &= 0x7F;
     }
     /* F117_FAR_PAR (default on, 0 off): the native placements built on helper threads first, merged below in pick order (the collector's native_batch / native_commit) */
-    static rerun_native *bspec; static unsigned char *belig, *btook; static size_t bcap; static double batch_ms_acc, commit_ms_acc;
-    int batched = 0;
+    static F117_TLS rerun_native *bspec; static F117_TLS unsigned char *belig, *btook; static F117_TLS size_t bcap; static double batch_ms_acc, commit_ms_acc;
+    const double commit_before = commit_ms_acc, batch_before = batch_ms_acc;
+    unsigned decl_before[6]; memcpy(decl_before, g_decl, sizeof decl_before);
+    int batched = 0, sorted = !overlap;
     {
-        static int par_on = -1;
-        if (par_on < 0) { const char *e = getenv("F117_FAR_PAR"); par_on = e ? atoi(e) != 0 : 1; }
         if (par_on && g_collector.native && g_collector.native_batch && g_collector.native_commit && npick >= 2048) {
             if (npick > bcap) {
                 free(bspec); free(belig); free(btook);
@@ -1470,8 +1702,12 @@ static int far_scenery_body(machine_t *m)
                 bspec = (rerun_native *)malloc(bcap * sizeof *bspec); belig = (unsigned char *)malloc(bcap); btook = (unsigned char *)malloc(bcap);
                 if (!bspec || !belig || !btook) { free(bspec); free(belig); free(btook); bspec = NULL; belig = btook = NULL; bcap = 0; }
             }
+            if (bcap && far_prep_par_on(npick)) {
+                far_prep_job pj = { picks, npick, ds, m->mem, eye_long, bspec, belig, g_choose_parts };
+                g_choose_par(far_prep_part, &pj, pj.parts);
+            }
             if (bcap) {
-                for (size_t k = 0; k < npick; k++) {
+                for (size_t k = 0; k < npick && !far_prep_par_on(npick); k++) {
                     const far_pick *pk = &picks[k];
                     const far_inst *f = &g_inst[pk->idx];
                     rerun_native *spec = &bspec[k];
@@ -1482,22 +1718,65 @@ static int far_scenery_body(machine_t *m)
                     spec->pos[0] = (int16_t)(uint16_t)(pk->x - pk->ox);
                     spec->pos[1] = (int16_t)(uint16_t)(pk->z - pk->oz);
                     spec->pos[2] = (int16_t)(uint16_t)(0 - (uint16_t)(pk->y - pk->oy));
-                    spec->darken = pk->darken; spec->level = pk->level; spec->shrink = 2 * (pk->level - f->ring);
+                    spec->darken = pk->darken; spec->darken_game = pk->darken_game; spec->level = pk->level; spec->shrink = 2 * (pk->level - f->ring);
                     spec->eye[0] = eye_long[0]; spec->eye[1] = eye_long[1]; spec->eye[2] = eye_long[2];
                     spec->world[0] = f->x; spec->world[1] = f->y; spec->world[2] = f->z;
                 }
                 far_yield();
                 const double bt0 = stats ? walk_ms() : 0.0;
+                far_sort_job sj = { picks, npick, NULL, 0, 0, 0.0 };
+                static F117_TLS uint32_t *perm; static F117_TLS size_t perm_cap;
+                if (overlap && perm_cap < npick) { uint32_t *q = (uint32_t *)realloc(perm, (npick + npick / 2) * sizeof *q); if (q) { perm = q; perm_cap = npick + npick / 2; } }
+                if (overlap && perm_cap >= npick) { sj.perm = perm; remaster_live_batch_first(far_sort_job_run, &sj); }
                 batched = g_collector.native_batch(g_collector.user, m, bspec, belig, npick, btook);
+                remaster_live_batch_first(NULL, NULL);
                 if (stats) batch_ms_acc += walk_ms() - bt0;
+                if (overlap) {
+                    if (sj.ran) { sorted = sj.ok; sort_ms = sj.ms; }
+                    /* the batch made the picks in their order before the sort: put its results in the sorted order, or drop them */
+                    if (batched && !(sj.ran && sj.ok && far_permute_batch_par(perm, npick, bspec, belig, btook) && remaster_live_native_permute(perm, npick))) batched = 0;                }
                 far_yield();
             }
         }
+    }
+    if (!sorted) { const double t0 = walk_ms(); far_sort_picks(picks, npick); sort_ms = walk_ms() - t0; }   /* the overlap could not sort (no memory, or no batch ran) */
+    for (size_t k = 0; k < npick && n_nodefer < 256 && defer_late; k++) {      /* the same clearing as above, in the sorted order (the batch cannot read these bytes) */
+        if (picks[k].own || !picks[k].defers) continue;
+        const unsigned bank_idx = (picks[k].model & 0x7FFF) >> 8, idx = picks[k].model & 0x7F;
+        const uint16_t at = (uint16_t)(rd16(m->mem, ds, (uint16_t)(0x0A60 + 2 * bank_idx)) + idx);
+        uint8_t *p = &m->mem[(((uint32_t)ds << 4) + at) & 0xFFFFF];
+        if (!(*p & 0x80)) continue;
+        nodefer[n_nodefer].at = at; nodefer[n_nodefer].was = *p; n_nodefer++;
+        *p &= 0x7F;
     }
     /* A run of picks the batch took is committed at once (the copying on the helper threads) when the next pick that is not one of them comes, or at the end:
      * the same frame, serial numbers and order as one commit after another, since nothing else adds to the frame inside a run. */
     const int use_range = g_collector.native_commit_range != NULL;
     size_t run0 = 0; int in_run = 0;
+    /* The picks the batch declined as stale (their model's template was captured under an older light or camera: the camera turns) are placed one at a time below, the first of each model by
+     * the game, which refreshes that model's template. After such a placement the model's later declined picks are made again by the batch (the template is fresh now): each one then sees the
+     * memory and the templates the one-at-a-time path would see at its turn, so the picture is the same and a slow copy (9 to 12 ms of placing in a turn) is not. F117_FAR_REBATCH=0 turns it off. */
+    static F117_TLS unsigned *rcand; static F117_TLS unsigned char *relig, *rmade; static F117_TLS size_t rcap;
+    size_t ncand = 0, cpos = 0, ncand0 = 0, rb_calls = 0, rb_made = 0; int rb_posechg = 0;     /* (the last three: F117_FAR_SLOW reports them) */
+    uint16_t hopeless_bank[64], hopeless_model[64]; unsigned nhopeless = 0;       /* models whose repeat took nothing: not tried again in this copy */
+    {
+        static int rebatch_on = -1;
+        if (rebatch_on < 0) { const char *e = getenv("F117_FAR_REBATCH"); rebatch_on = !(e && atoi(e) == 0); }
+        if (batched && rebatch_on && g_collector.native_rebatch) {
+            if (npick > rcap) {
+                free(rcand); free(relig); free(rmade);
+                rcap = npick + npick / 2;
+                rcand = (unsigned *)malloc(rcap * sizeof *rcand); relig = (unsigned char *)calloc(rcap, 1); rmade = (unsigned char *)calloc(rcap, 1);
+                if (!rcand || !relig || !rmade) { free(rcand); free(relig); free(rmade); rcand = NULL; relig = rmade = NULL; rcap = 0; }
+            }
+            if (rcap) {
+                memset(relig, 0, npick); memset(rmade, 0, npick);
+                for (size_t k = 0; k < npick; k++) if (belig[k] && !btook[k]) rcand[ncand++] = (unsigned)k;
+                if (ncand < 48) ncand = 0;
+                ncand0 = ncand;
+            }
+        }
+    }
     for (size_t k = 0; k < npick; k++) {
         if ((k & 63) == 63) rerun_yield_point();      /* a sliced copy gives the display loop its turn here (state is clean between picks) */
         const far_pick *pk = &picks[k];
@@ -1513,13 +1792,18 @@ static int far_scenery_body(machine_t *m)
             spec.pos[0] = (int16_t)(uint16_t)(pk->x - pk->ox);
             spec.pos[1] = (int16_t)(uint16_t)(pk->z - pk->oz);
             spec.pos[2] = (int16_t)(uint16_t)(0 - (uint16_t)(pk->y - pk->oy));
-            spec.darken = pk->darken; spec.level = pk->level; spec.shrink = 2 * (pk->level - f->ring);
+            spec.darken = pk->darken; spec.darken_game = pk->darken_game; spec.level = pk->level; spec.shrink = 2 * (pk->level - f->ring);
             spec.eye[0] = eye_long[0]; spec.eye[1] = eye_long[1]; spec.eye[2] = eye_long[2];
             spec.world[0] = f->x; spec.world[1] = f->y; spec.world[2] = f->z;
             remaster_prim_source = 1;
             const int took = g_collector.native(g_collector.user, m, &spec);
             remaster_prim_source = 0;
             if (took) { native++; continue; }
+        }
+        uint8_t pose_before[24];
+        if (ncand) {                                           /* the camera matrix and the light words the helpers' results depend on, as they stand before the game places this one */
+            for (int q = 0; q < 18; q++) pose_before[q] = m->mem[(((uint32_t)ds << 4) + 0x7B28 + q) & 0xFFFFF];
+            for (int q = 0; q < 6; q++) pose_before[18 + q] = m->mem[(((uint32_t)ds << 4) + 0x7C9C + q) & 0xFFFFF];
         }
         guest++; if (pk->own && pk->defers) guest_inel++;
         remaster_prim_source = pk->own && pk->defers ? 3 : 2;
@@ -1529,6 +1813,7 @@ static int far_scenery_body(machine_t *m)
         wr16(m->mem, ds, 0xE328, (uint16_t)pk->level);
         wr16(m->mem, ds, 0x49AC, (uint16_t)pk->ox); wr16(m->mem, ds, 0x49AE, (uint16_t)pk->oy); wr16(m->mem, ds, 0x49B0, (uint16_t)pk->oz);
         g_scale_shift = 2 * (pk->level - f->ring);
+        g_far_darken = pk->darken;
         g_walk_busy = 1;
         c->r[R_SP] = frame_sp;
         cpu_push16(c, (uint16_t)pk->z); cpu_push16(c, (uint16_t)pk->y); cpu_push16(c, (uint16_t)pk->x);
@@ -1551,10 +1836,47 @@ static int far_scenery_body(machine_t *m)
                 fprintf(stderr, "[why] model %u ring %d level %d own %d defers %d: placed by the game, result %s\n", (unsigned)(pk->model & 0x7F), pk->ring, pk->level, pk->own, pk->defers, rc == RUN_TRAP ? "returned" : "did not return");
             }
         }
-        g_walk_busy = 0; g_scale_shift = 0; remaster_prim_source = 0;
+        g_walk_busy = 0; g_scale_shift = 0; g_far_darken = -1; remaster_prim_source = 0;
+        if (ncand) {
+            int same = 1;
+            for (int q = 0; q < 18; q++) if (m->mem[(((uint32_t)ds << 4) + 0x7B28 + q) & 0xFFFFF] != pose_before[q]) same = 0;
+            for (int q = 0; q < 6; q++) if (m->mem[(((uint32_t)ds << 4) + 0x7C9C + q) & 0xFFFFF] != pose_before[18 + q]) same = 0;
+            /* The game's placement can set the camera matrix and light words (at the start of a copy they are whatever the last drawn thing left: in a turn none of the templates match and the batch
+             * declines every pick; the first placement sets the terrain's). What the helpers made under the old words is then dropped, and every declined pick is made again under the new ones.
+             * Unchanged words: only this model's later picks are (its template was just refreshed). */
+            if (!same) {
+                for (size_t j = k + 1; j < npick; j++) if (rmade[j]) { btook[j] = 0; rmade[j] = 0; }
+                rb_posechg++;
+                if (rb_posechg > 4) ncand = 0;
+            }
+            if (ncand) {
+                const uint16_t gb = bspec[k].bank, gm = bspec[k].model;
+                int tried = 0;
+                if (same) for (unsigned h = 0; h < nhopeless; h++) if (hopeless_bank[h] == gb && hopeless_model[h] == gm) tried = 1;
+                if (!tried) {
+                    while (cpos < ncand && rcand[cpos] <= k) cpos++;
+                    size_t cnt = 0;
+                    for (size_t q = cpos; q < ncand; q++) { const unsigned j = rcand[q]; if (!btook[j] && (!same || (bspec[j].bank == gb && bspec[j].model == gm))) { relig[j] = 1; cnt++; } }
+                    if (cnt >= 48) {
+                        const double bt0 = stats ? walk_ms() : 0.0;
+                        const int ok = g_collector.native_rebatch(g_collector.user, m, bspec, relig, npick, btook);
+                        if (stats) batch_ms_acc += walk_ms() - bt0;
+                        size_t made = 0; rb_calls++;
+                        for (size_t q = cpos; q < ncand; q++) { const unsigned j = rcand[q]; if (relig[j]) { relig[j] = 0; if (ok && btook[j]) { rmade[j] = 1; made++; } } }
+                        rb_made += made;
+                        if (!made) {
+                            if (!same) ncand = 0;
+                            else if (nhopeless < 64) { hopeless_bank[nhopeless] = gb; hopeless_model[nhopeless] = gm; nhopeless++; }
+                        }
+                    } else {
+                        for (size_t q = cpos; q < ncand; q++) relig[rcand[q]] = 0;
+                    }
+                }
+            }
+        }
     }
     if (in_run) { const double ct0 = stats ? walk_ms() : 0.0; g_collector.native_commit_range(g_collector.user, m, run0, npick); if (stats) commit_ms_acc += walk_ms() - ct0; in_run = 0; }
-    g_walk_busy = 0; g_scale_shift = 0; remaster_prim_source = 0;
+    g_walk_busy = 0; g_scale_shift = 0; g_far_darken = -1; remaster_prim_source = 0;
     while (n_nodefer) { n_nodefer--; m->mem[(((uint32_t)ds << 4) + nodefer[n_nodefer].at) & 0xFFFFF] = nodefer[n_nodefer].was; }
     m->trap_on = on; m->trap_cs = tcs; m->trap_ip = tip; m->trap_sp = tsp; m->run_until = until; c->stop_at = stop;
     wr16(m->mem, ds, 0x48E6, far_was);
@@ -1571,6 +1893,18 @@ static int far_scenery_body(machine_t *m)
         if (tr < 0) tr = getenv("F117_FAR_TRACE") != NULL;
         if (tr) { const unsigned d = rd16(m->mem, ds, 0x49F4); if (d > mx) mx = d; fprintf(stderr, "[far-trace] deferred %u of 50 (most %u), guest-placed %u, native %u\n", d, mx, guest, native); }
     }
+    if (slow_far_ms > 0) {
+        const double all = walk_ms() - ms0;
+        if (all > slow_far_ms)
+            fprintf(stderr, "[far-slow] clock %llu: %.1f ms in all: choosing %.1f, sort %.1f (%zu picks), the rest of the placing %.1f (batch %.1f, commit %.1f, by the game %.1f for %u of them)\n",
+                    (unsigned long long)c->icount, all, ms1 - ms0 - sort_ms, sort_ms, npick, all - (ms1 - ms0) - (batch_ms_acc - batch_before) - (commit_ms_acc - commit_before) - guest_ms,
+                    batch_ms_acc - batch_before, commit_ms_acc - commit_before, guest_ms, guest);
+        if (all > slow_far_ms)
+            fprintf(stderr, "[far-slow]   batched %d, native %u, by the game %u; batch declined (bank, no template, parts<0, matrix, light, refused): %u %u %u %u %u %u\n",
+                    batched, native, guest, g_decl[0] - decl_before[0], g_decl[1] - decl_before[1], g_decl[2] - decl_before[2], g_decl[3] - decl_before[3], g_decl[4] - decl_before[4], g_decl[5] - decl_before[5]);
+        if (all > slow_far_ms)
+            fprintf(stderr, "[far-slow]   repeat batch: %zu candidates, %zu calls, %zu picks made, camera or light words changed by the game %d times\n", ncand0, rb_calls, rb_made, rb_posechg);
+    }
     {
         static double sel_ms, run_ms, fallback_ms; static unsigned n, picked, total, nat, gst, gst_inel;
         if (stats) {
@@ -1585,12 +1919,12 @@ static int far_scenery_body(machine_t *m)
     return 0;
 }
 
-static int g_air_k = -1, g_air_done, g_air_pct = 100;
+static F117_TLS int g_air_k = -1, g_air_done; static int g_air_pct = 100;
 /* R41/R42 groundwork (F117_WIDE_AIR_PROBE=1, diagnostic): the game's own matrix is left alone and, at the return of the aircraft loop's call of 0xB5DC (9BDF),
  * the point's true camera-space x', y', z' and screen position are computed from the unwidened matrix and compared with what the routine stored in [4A10]/[4A18]. */
-static int g_air_ret_k = -1;
+static F117_TLS int g_air_ret_k = -1;
 static int16_t g_air_orig[3][3];       /* the matrix words as the game left them, [vector component][axis] (B082 + 6c + 2a) */
-static int16_t g_air_r[3][3], g_air_w[3][3];   /* F117_WIDE_DOTS: this frame's matrix divided by the reach only, and also with the x row widened */
+static F117_TLS int16_t g_air_r[3][3], g_air_w[3][3];   /* F117_WIDE_DOTS: this frame's matrix divided by the reach only, and also with the x row widened */
 static int16_t g_air_ow[3][3];                 /* F117_WIDE_DOTS: the game's own matrix with only the x row widened (a model of a caller without the reach) */
 /* The offset 0xB5DC turns into the body frame: ([C0D0] - x, (alt - [2DF4]) >> 5, y - [C0DE]) as B792 pairs them with the matrix's rows, in the
  * outside view ([C0A6] bit 7) less the camera's own offset, the 32-bit [BA3C] - [B2B4], [B788] - [2DF4] and [C056] - [B77E], each >> 5 (0x0EF74). */
@@ -1753,7 +2087,7 @@ static void wide_puff_far(machine_t *m, uint16_t ds, int64_t z, int64_t x, int64
     g_collector.overlay_rect(g_collector.user, fx - size / 2, fy - size / 2, size, size, 0xFF00u | c, 1, -(int)(-z > 2147483647 ? 2147483647 : -z));   /* true depth (-z', not |[DEBE]| = -z' >> 3): the original depth-sorts puffs with the other deferred objects */ }
 }
 
-static struct { int valid, on; int16_t sx, sy; uint16_t ret; } g_dot_prev;
+static F117_TLS struct { int valid, on; int16_t sx, sy; uint16_t ret; } g_dot_prev;
 static uint16_t abs_w(uint16_t v) { const uint16_t sg = (v & 0x8000) ? 0xFFFF : 0; return (uint16_t)((v ^ sg) - sg); }
 /* The falling wreck (the call returning to 9DFD) and what the game draws of it. Every step below is read from the matched code:
  * - 9E00..9E0F (matched.c 34805): the wreck model (model 11, BB0D) is requested only when [C62E] is not zero and -256 < [DEBE] < 0, [DEBE] = z' >> 3 of the call's own B5DC;
@@ -1832,7 +2166,7 @@ static void wide_wreck(machine_t *m, uint16_t ds, uint16_t ss, const int32_t com
  * A236; the game draws the line (114A:0006, clipped to the 320 x 91 view) only when BOTH ends are on the screen: "the gun's reach is the window". A tracer with an end off the 320 screen
  * but both ends in front of the eye is drawn here by the part of the line outside x 0..319, in the pen the game would use: 0Dh for the player's slots (index below [B198]), 29h for an
  * enemy's (A24E..A251; the slot is the caller's local at bp - 24h). The hit tests are the game's own and stay: a tracer in a margin cannot hit, as in the original. */
-static struct { int front, on; double x, y; } g_tail;
+static F117_TLS struct { int front, on; double x, y; } g_tail;
 
 static int tracer_precise(void)
 {
@@ -1887,7 +2221,9 @@ static void wide_tracer_line(machine_t *m, uint16_t ds, uint16_t ss, double hx, 
     }
 }
 
-static F117_TLS struct { int i, range; machine_t *m; int16_t pt[3]; unsigned colour; } g_air_late[64];   /* i < 0: a projectile dot, slot -1 - i, at pt (x, y, alt) */
+static F117_TLS struct { int i, range; machine_t *m; int16_t pt[3]; unsigned colour; double tx, ty, tw; } g_air_late[64];   /* tw > 0: glide the dot that far onto (tx, ty) (R102) */
+static F117_TLS double g_glide_tx, g_glide_ty, g_glide_tw;
+static F117_TLS unsigned g_glide_n[64]; static F117_TLS uint64_t g_glide_last[64];   /* i < 0: a projectile dot, slot -1 - i, at pt (x, y, alt) */
 static F117_TLS int g_air_nlate;
 
 /* B5DC subtracts positions as 16-bit map units. Wrap the same range
@@ -1923,13 +2259,27 @@ static int fine_screen_point_camera(const machine_t *m, uint16_t ds, int32_t X, 
     if (zoom && !camera) { comp[0] /= 2.0; comp[1] /= 2.0; }
     g_fine_z = comp[2];
     if (!(comp[2] < 0.0)) return 0;
-    *fx = comp[0] * 256.0 / comp[2] + 160.0 + 0.5;
-    *fy = comp[1] * 256.0 / comp[2] * 0.75 + (zoom ? 0x3C : 0x34) + 0.5;
+    *fx = comp[0] * 256.0 / comp[2] + 160.0;
+    *fy = comp[1] * 256.0 / comp[2] * 0.75 + (zoom ? 0x3C : 0x34);
     return 1;
+}
+/* R102 (11 Dec): the precise tracer and weapon box took the exact point plus half a game pixel, the centre of a whole pixel; but their lines are scene lines
+ * projected as a model's vertices are (remaster_live_overlay_line; remaster_project: 256 v / z + 160, no half pixel), so they sat half a game pixel right of and
+ * below the missile they mark (4.5 screen pixels at 4K), as the far dots did. The game's own box at the truncated pixel averages the exact point too.
+ * F117_FINE_HALF_PIXEL=0 puts the half pixel back for those effects. */
+static double fine_half_pixel(void)
+{
+    static int on = -1; if (on < 0) { const char *e = getenv("F117_FINE_HALF_PIXEL"); on = !(e && atoi(e) == 0); }
+    return on ? 0.5 : 0.0;
 }
 static int fine_screen_point(const machine_t *m, uint16_t ds, int32_t X, int32_t Y, int Z, unsigned zoom, double *fx, double *fy, double v_out[3])
 {
-    return fine_screen_point_camera(m, ds, X, Y, Z, zoom, NULL, fx, fy, v_out);
+    if (!fine_screen_point_camera(m, ds, X, Y, Z, zoom, NULL, fx, fy, v_out)) return 0;
+    /* Preserve the old effect callers' pixel-centred convention. Projected
+     * HUD strokes consume the continuous camera point directly. */
+    *fx += 0.5;
+    *fy += 0.5;
+    return 1;
 }
 
 /* Move a B5DC call's point (x, y, alt words at SP+2/4/6) 64 units behind the eye, so the game reports it off and draws nothing for it (render copy only). */
@@ -2180,6 +2530,7 @@ static void wide_dot_at_entry(machine_t *m, uint16_t ds, uint16_t ss, uint16_t s
             const int16_t x = (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 2)), y = (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 4)), alt = (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 6));
             double fx, fy;
             const int on = fine_screen_point(m, ds, (int32_t)((uint32_t)(uint16_t)x << 5), (int32_t)((uint32_t)(uint16_t)y << 5), alt, zoom, &fx, &fy, NULL);
+            fx -= fine_half_pixel(); fy -= fine_half_pixel();   /* R102: at the exact point, as the models are drawn */
             if (ret == 0xA203) { g_tracer_tail.valid = on; g_tracer_tail.x = fx; g_tracer_tail.y = fy; return; }
             if (on && g_tracer_tail.valid) {
                 const int idx = (int16_t)rd16(m->mem, ss, (uint16_t)(m->cpu.r[R_BP] - 0x24)), players = (int16_t)rd16(m->mem, ds, 0xB198);
@@ -2216,7 +2567,7 @@ static void wide_dot_at_entry(machine_t *m, uint16_t ds, uint16_t ss, uint16_t s
             if (zoom) { comp[0] /= 2.0; comp[1] /= 2.0; }
             const int rows = rd16(m->mem, ds, 0x368C) != 0;
             if (comp[2] < 0.0 && rows) {
-                const double fx = comp[0] * 256.0 / comp[2] + 160.0 + 0.5, fy = comp[1] * 256.0 / comp[2] * 0.75 + (zoom ? 0x3C : 0x34) + 0.5;
+                const double fx = comp[0] * 256.0 / comp[2] + 160.0 + 0.5 - fine_half_pixel(), fy = comp[1] * 256.0 / comp[2] * 0.75 + (zoom ? 0x3C : 0x34) + 0.5 - fine_half_pixel();
                 const double size = zoom ? 3.0 : 6.0, hh = zoom ? 3.0 : 5.0;
                 const double cx0 = zoom ? 99.0 : 48.0, cx1 = zoom ? 221.0 : 272.0, cy0 = zoom ? 30.0 : 15.0, cy1 = 91.0;
                 const double L = fx - size, R = fx + size, T = fy - hh, B = fy + hh;
@@ -2309,7 +2660,7 @@ static void wide_dot_at_entry(machine_t *m, uint16_t ds, uint16_t ss, uint16_t s
     if (zoom) { comp[0] >>= 1; comp[1] >>= 1; }     /* SAR, RCR: the 32-bit value halved */
     if (ret == 0xA203) g_tail.front = 0;
     if (log && ret == 0x9D89 && comp[2] < 0) {     /* step 1 of the far-size question: how deep do missiles and bullets get? a line at each new record, per projectile slot class */
-        static int32_t deepest[2];
+        static F117_TLS int32_t deepest[2];
         const int player = (int16_t)rd16(m->mem, ss, (uint16_t)(m->cpu.r[R_BP] - 0x22)) >= 8;
         if (-comp[2] > deepest[player]) { deepest[player] = -comp[2]; fprintf(stderr, "[proj-depth] clock %llu %s projectile: new deepest %d world units\n", (unsigned long long)m->cpu.icount, player ? "player" : "enemy", (int)deepest[player]); }
     }
@@ -2414,7 +2765,7 @@ static void wide_dot_at_entry(machine_t *m, uint16_t ds, uint16_t ss, uint16_t s
             if (range > 0x7FFF) range = 0x7FFF;
             g_air_late[g_air_nlate].i = ret == 0x9D89 ? -1 - unit : unit; g_air_late[g_air_nlate].range = range; g_air_late[g_air_nlate].m = m;
             g_air_late[g_air_nlate].pt[0] = x; g_air_late[g_air_nlate].pt[1] = y; g_air_late[g_air_nlate].pt[2] = (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 6));
-            g_air_late[g_air_nlate].colour = ret == 0x9D89 ? (unit < 8 ? 0xFF29u : 0xFF0Du) : 0xFF0Fu; g_air_nlate++;
+            g_air_late[g_air_nlate].colour = ret == 0x9D89 ? (unit < 8 ? 0xFF29u : 0xFF0Du) : 0xFF0Fu; g_air_late[g_air_nlate].tw = 0.0; g_air_nlate++;
             const int ox = (int)lround(64.0 * wx / l), oy = (int)lround(64.0 * wy / l), oa = (int)lround(64.0 * wa / l);   /* offsets x = C0D0 - x, y = y - C0DE, alt = (alt - 2DF4) >> 5 */
             int cam[3]; air_camera_offset(m, ds, cam);       /* behind the camera, which in an outside view is not the aircraft (A1) */
             wr16(m->mem, ss, (uint16_t)(sp + 2), (uint16_t)(rd16(m->mem, ds, 0xC0D0) - (uint16_t)(cam[0] + ox)));
@@ -2448,12 +2799,38 @@ static F117_TLS struct { double x, y, w; int depth; unsigned unit; const machine
 static F117_TLS int g_npend;
 static void far_air_project(machine_t *m, int i, int range, const int16_t *pt, unsigned colour);
 static int far_air_shared(void) { static int s = -1; if (s < 0) s = getenv("F117_FAR_AIR_SHARED") != NULL; return s; }
+/* R102: at the HUD pass, every model has been drawn: the held dots no model took over join the far dots (rerun_flush_overlays draws them next) */
+void rerun_air_held_release(const machine_t *m)
+{
+    air_unlift((machine_t *)m);
+    int keep = 0;
+    for (int k = 0; k < g_air_nheld; k++) {
+        if (m && g_air_held[k].m != m) { g_air_held[keep++] = g_air_held[k]; continue; }
+        if (!g_air_held[k].cancelled && g_air_nlate < 64) {
+            const int u = g_air_held[k].unit;
+            g_air_late[g_air_nlate].i = u; g_air_late[g_air_nlate].range = g_air_held[k].range; g_air_late[g_air_nlate].m = g_air_held[k].m;
+            g_air_late[g_air_nlate].colour = 0xFF0Fu; g_air_late[g_air_nlate].tw = 0.0;
+            if (u >= 0 && u < 64) {                      /* the glide: from the dot's own place onto the model's drawn centre over F117_AIR_GLIDE pictures (default 30) */
+                static int frames = -1; if (frames < 0) { const char *e = getenv("F117_AIR_GLIDE"); frames = e ? atoi(e) : 30; if (frames < 1) frames = 1; }
+                if (g_walk_calls - g_glide_last[u] > 2) g_glide_n[u] = 0;
+                g_glide_last[u] = g_walk_calls;
+                if (g_air_held[k].have_centre) {
+                    const unsigned n = ++g_glide_n[u];
+                    g_air_late[g_air_nlate].tx = g_air_held[k].cx; g_air_late[g_air_nlate].ty = g_air_held[k].cy;
+                    g_air_late[g_air_nlate].tw = n >= (unsigned)frames ? 1.0 : (double)n / frames;
+                }
+            }
+            g_air_nlate++;
+        }
+    }
+    g_air_nheld = keep;
+}
 void rerun_flush_overlays(const machine_t *m)
 {
     const int shared = far_air_shared();
     {   int keep = 0, foreign = 0;
         for (int k = 0; k < g_air_nlate; k++) {
-            if (shared || g_air_late[k].m == m || !m) { far_air_project(g_air_late[k].m, g_air_late[k].i, g_air_late[k].range, g_air_late[k].i < 0 ? g_air_late[k].pt : NULL, g_air_late[k].colour); }
+            if (shared || g_air_late[k].m == m || !m) { g_glide_tx = g_air_late[k].tx; g_glide_ty = g_air_late[k].ty; g_glide_tw = g_air_late[k].i >= 0 ? g_air_late[k].tw : 0.0; far_air_project(g_air_late[k].m, g_air_late[k].i, g_air_late[k].range, g_air_late[k].i < 0 ? g_air_late[k].pt : NULL, g_air_late[k].colour); }
             else { g_air_late[keep++] = g_air_late[k]; foreign++; }
         }
         g_air_nlate = shared ? 0 : keep;
@@ -2539,9 +2916,47 @@ static void far_air_project(machine_t *m, int i, int range, const int16_t *pt, u
         double fx = (double)sx + 0.5, fy = (double)sy + 0.5;
         if (fine) {
             const double qf = (double)comp[1] * 256.0 / (double)comp[2];
-            fx = (double)comp[0] * 256.0 / (double)comp[2] + 160.0 + 0.5;
-            fy = qf * 0.75 + (rows ? (zoom ? 0x3C : 0x34) : 0x64) + 0.5;
+            /* R102 (11 Dec): the exact point is the dot's centre, as a model's vertex is drawn at its exact point (draw_scene_ex: x * ux + xoff). Until
+             * then this added half a pixel, taking the whole pixel's centre sx + 0.5 for the point; but sx is the point truncated, whose pixel's centre
+             * averages the point itself, so every fine far dot sat half a game pixel right of and below where its model appears (long2 13.896 G: the
+             * dot 14 screen pixels right of the MiG's body and 3.5 below; without the half pixel, y matches). */
+            fx = (double)comp[0] * 256.0 / (double)comp[2] + 160.0;
+            fy = qf * 0.75 + (rows ? (zoom ? 0x3C : 0x34) : 0x64);
         }
+        double px = fx, py = fy; int precise_ok = 0;
+        {   /* R102 (11 Dec), F117_FAR_AIR_PRECISE (default on; 0 off): an aircraft's dot from its 32-bit position (the record's words at +8..+14, the ones its model is
+             * placed from: matched.c 34995) and the eye's (BA3C, C056; the outside views' camera B2B4, B77E, as air_vector), not the 16-bit ones the game's point
+             * test uses, which are those divided by 32 and rounded down (long2 13.883 G: x 925,038 / 32 = 28,907.4, the word 28,907): the dot stepped by a whole
+             * unit, about a game pixel at the swap depth, and sat half a unit short of the model on average. */
+            static int precise = -1; if (precise < 0) { const char *e = getenv("F117_FAR_AIR_PRECISE"); precise = !(e && atoi(e) == 0); }
+            if (precise && fine && !pt && i >= 0) {
+                const int outside = (m->mem[(((uint32_t)ds << 4) + 0xC0A6) & 0xFFFFF] & 0x80) != 0;
+                const int32_t ax = (int32_t)((uint32_t)rd16(m->mem, ds, (uint16_t)(rec + 10)) << 16 | rd16(m->mem, ds, (uint16_t)(rec + 8)));
+                const int32_t ay = (int32_t)((uint32_t)rd16(m->mem, ds, (uint16_t)(rec + 14)) << 16 | rd16(m->mem, ds, (uint16_t)(rec + 12)));
+                const int32_t ex = (int32_t)((uint32_t)rd16(m->mem, ds, outside ? 0xB2B6 : 0xBA3E) << 16 | rd16(m->mem, ds, outside ? 0xB2B4 : 0xBA3C));
+                const int32_t ey = (int32_t)((uint32_t)rd16(m->mem, ds, outside ? 0xB780 : 0xC058) << 16 | rd16(m->mem, ds, outside ? 0xB77E : 0xC056));
+                const double ea = outside ? (double)(int16_t)rd16(m->mem, ds, 0xB788) : (double)(int16_t)rd16(m->mem, ds, 0x2DF4);
+                const double model_alt = (double)alt - (outside ? 0.0 : 16.0);   /* the model's height: 16 below the record's outside the outside views (matched.c 34992) */
+                const double vd[3] = { (double)(int32_t)((uint32_t)ex - (uint32_t)ax) / 32.0, (model_alt - ea) / 32.0,
+                                       (double)(int32_t)((uint32_t)ay + (uint32_t)ey - 0x00100000u) / 32.0 };
+                double cd[3];
+                for (int a = 0; a < 3; a++) { cd[a] = 0.0; for (int c = 0; c < 3; c++) cd[a] += (double)M[c][a] * vd[c] / 16384.0; }
+                if (zoom) { cd[0] /= 2.0; cd[1] /= 2.0; }
+                /* the two agree to the coarse words' rounding, or the precise words are not what they are taken for: then the coarse result stands */
+                if (cd[2] < 0.0 && fabs(vd[0] - v[0]) < 2.0 && fabs(vd[2] - v[2]) < 2.0 && fabs(vd[1] - v[1]) < 2.0) {
+                    px = cd[0] * 256.0 / cd[2] + 160.0;
+                    py = cd[1] * 256.0 / cd[2] * 0.75 + (rows ? (zoom ? 0x3C : 0x34) : 0x64);
+                    precise_ok = 1;
+                }
+            }
+        }
+        {   static int fl = -1; if (fl < 0) fl = getenv("F117_AIR_REC_LOG") != NULL;
+            if (fl) fprintf(stderr, "[air-dot] clock %llu unit %d centre %.3f,%.3f precise %.3f,%.3f (%s) whole pixel %lld,%d depth %.0f\n", (unsigned long long)m->cpu.icount, i, fx, fy, px, py, precise_ok ? "used" : "not used", (long long)sx, sy, depth); }
+        fx = px; fy = py;
+        if (g_glide_tw > 0.0) { fx += g_glide_tw * (g_glide_tx - fx); fy += g_glide_tw * (g_glide_ty - fy); }
+        {   static int fl2 = -1; if (fl2 < 0) fl2 = getenv("F117_AIR_REC_LOG") != NULL;
+            if (fl2 && g_glide_tw > 0.0) fprintf(stderr, "[air-glide] clock %llu unit %d weight %.3f target %.3f,%.3f dot %.3f,%.3f\n", (unsigned long long)m->cpu.icount, i, g_glide_tw, g_glide_tx, g_glide_ty, fx, fy); }
+        g_glide_tw = 0.0;
         if (g_npend < 160) {
             g_pend[g_npend].x = fx - w / 2;
             g_pend[g_npend].y = fy - w / 2;
@@ -2585,7 +3000,7 @@ static void far_aircraft_dots(machine_t *m)
         int range = (dx > dy ? dx : dy) + ((dx > dy ? dy : dx) >> 1);
         if (range > 0x7FFF) range = 0x7FFF;
         if (on == 1 && (range < 4800 || range > g_distance)) continue;                              /* the game draws it, or the setting's reach ends */
-        if (g_air_nlate < 64) { g_air_late[g_air_nlate].i = i; g_air_late[g_air_nlate].range = range; g_air_late[g_air_nlate].m = m; g_air_late[g_air_nlate].colour = 0xFF0Fu; g_air_nlate++; }   /* white, as the game's own (9B16); without it the dot took colour 0 (black) or an earlier weapon's */
+        if (g_air_nlate < 64) { g_air_late[g_air_nlate].i = i; g_air_late[g_air_nlate].range = range; g_air_late[g_air_nlate].m = m; g_air_late[g_air_nlate].colour = 0xFF0Fu; g_air_late[g_air_nlate].tw = 0.0; g_air_nlate++; }   /* white, as the game's own (9B16); without it the dot took colour 0 (black) or an earlier weapon's */
     }
 }
 
@@ -2639,7 +3054,7 @@ static void stage_puffs(machine_t *m)
     }
 }
 
-static int g_probe_label_k = -1, g_probe_marker_k = -1;   /* F117_RING_PROBE=1 (diagnostic): hooks at B4F5 (marker label) and B171 (lock marker) */
+static F117_TLS int g_probe_label_k = -1, g_probe_marker_k = -1;   /* F117_RING_PROBE=1 (diagnostic): hooks at B4F5 (marker label) and B171 (lock marker) */
 static int wide_air_exec(void *user, machine_t *m, unsigned k)
 {
     if ((int)k == g_probe_label_k || (int)k == g_probe_marker_k) {   /* log the arguments (cdecl: [sp+2..] after the return address) */
@@ -2653,6 +3068,8 @@ static int wide_air_exec(void *user, machine_t *m, unsigned k)
                     (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 6)), (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 8)), (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 10)), rd16(m->mem, ss, sp));
         return 0;
     }
+    if ((int)k == g_proj_k && m->cpu.ip == 0xBB0D && g_air_hold_id > 0 && air_lift_enabled() &&
+        rd16(m->mem, m->cpu.seg[S_SS], m->cpu.r[R_SP]) == 0x9B11) air_lift(m, g_air_hold_id);   /* R102: a held aircraft's model, past the object far limits */
     if ((int)k == g_proj_k) return projectile_exact_exec(m);   /* BB0D: a close projectile at its exact interpolated position (R52) */
     if ((int)k == g_walk_k) {
         /* VGAME BCEF's camera MFD uses the guest terrain walk, as the
@@ -2661,6 +3078,8 @@ static int wide_air_exec(void *user, machine_t *m, unsigned k)
         g_walk_calls++;
         g_npend = 0;                                /* a frame's pending far overlays never carry over */
         g_air_nlate = 0;
+        air_unlift(m);
+        g_air_nheld = 0;
         stage_puffs(m);
         far_aircraft_dots(m);
         {   /* F117_VIEW_LOG=1 (diagnostic): once per frame the view matrix words [49BE..] and the aircraft test's [B082..] (the turned-view reference warps one
@@ -2724,6 +3143,7 @@ static int wide_air_exec(void *user, machine_t *m, unsigned k)
     if ((int)k != g_air_k) {
         return g_collector.exec ? g_collector.exec(user, m, k) : 0;
     }
+    air_unlift(m);                                   /* R102: the lift lasts one model call */
     const uint16_t ds = m->cpu.seg[S_DS];
     if (!g_air_done) {
         g_air_done = 1;
@@ -2825,7 +3245,34 @@ static int wide_air_exec(void *user, machine_t *m, unsigned k)
         for (int a = 0; a < 3; a++)
             for (int c = 0; c < 3; c++)
                 wr16(m->mem, ds, (uint16_t)(0xB082 + 6 * c + 2 * a), (uint16_t)(margin_air && a == 1 ? (int)mat[c][a] * 100 / up : mat[c][a]));
-        if (model && ret == 0x9BDF && g_collector.overlay_rect) {   /* R72 A9: the reach makes this aircraft a model where the game would draw its one-pixel dot; a model smaller than a pixel shows nothing, so the dot stays too */
+        if (ret == 0x9BDF) { g_air_hold = 0; g_air_hold_id = 0; }
+        if (ret == 0x9D89) {   static int plog = -1; if (plog < 0) plog = getenv("F117_PROJ_SWAP_LOG") != NULL;   /* R102 item 2 (diagnostic): the projectile loop's model-or-dot choice */
+            if (plog) { int32_t zo = 0; for (int c = 0; c < 3; c++) zo += air_fixmul(g_air_orig[c][2], v[c]);
+                fprintf(stderr, "[proj-test] clock %llu slot %d model %d depth %d game depth %d\n", (unsigned long long)m->cpu.icount, (int)(int16_t)rd16(m->mem, ss, (uint16_t)(m->cpu.r[R_BP] - 0x22)), model, depth, (int16_t)(uint16_t)(zo >> 3)); } }
+        if (model && ret == 0x9BDF && rerun_air_swap()) {    /* R102: the dot is held; the renderer cancels it when the model's faces are big enough (remaster_live.c) */
+            int32_t zh = 0;
+            for (int c = 0; c < 3; c++) zh += air_fixmul(g_air_orig[c][2], v[c]);
+            g_air_hold = zh < 0 ? (int)(-zh > 0x7FFFFFFF ? 0x7FFFFFFF : -zh) : 0;
+            const int unit = (int16_t)rd16(m->mem, ss, (uint16_t)(m->cpu.r[R_BP] - 0x22));
+            {   static int rl = -1; if (rl < 0) rl = getenv("F117_AIR_REC_LOG") != NULL;   /* (diagnostic) the point test's words beside the model's */
+                if (rl && unit >= 0 && unit < 64) { const uint16_t rb = (uint16_t)(0xC16A + 36 * unit);
+                    fprintf(stderr, "[air-rec] clock %llu unit %d test %d %d %d model x %d:%u y %d:%u alt %d angles %d %d %d depth %d\n", (unsigned long long)m->cpu.icount, unit,
+                            (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 2)), (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 4)), (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 6)),
+                            (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 10)), rd16(m->mem, ds, (uint16_t)(rb + 8)), (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 14)), rd16(m->mem, ds, (uint16_t)(rb + 12)),
+                            (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 6)), (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 16)), (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 18)), (int16_t)rd16(m->mem, ds, (uint16_t)(rb + 20)), g_air_hold); } }
+            if (g_air_hold > 0 && unit >= 0 && unit < 64 && g_air_nheld < 32 && g_collector.overlay_rect) {
+                const int16_t x = (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 2)), y = (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 4));
+                int dx = (int16_t)(rd16(m->mem, ds, 0xC0D0) - (uint16_t)x), dy = (int16_t)(rd16(m->mem, ds, 0xC0DE) - (uint16_t)y);
+                dx = dx < 0 ? -dx : dx; dy = dy < 0 ? -dy : dy;
+                int range = (dx > dy ? dx : dy) + ((dx > dy ? dy : dx) >> 1);
+                if (range > 0x7FFF) range = 0x7FFF;
+                g_air_hold_id = ++g_air_held_seq > 0 ? g_air_held_seq : (g_air_held_seq = 1);
+                g_air_hold_unit = unit;
+                g_air_held[g_air_nheld].id = g_air_hold_id; g_air_held[g_air_nheld].unit = unit; g_air_held[g_air_nheld].range = range;
+                g_air_held[g_air_nheld].cancelled = 0; g_air_held[g_air_nheld].m = m;
+                g_air_held[g_air_nheld].would_cull = 0; g_air_held[g_air_nheld].would_cull_set = 0; g_air_held[g_air_nheld].have_centre = 0; g_air_nheld++;
+            }
+        } else if (model && ret == 0x9BDF && g_collector.overlay_rect) {   /* R72 A9: the reach makes this aircraft a model where the game would draw its one-pixel dot; a model smaller than a pixel shows nothing, so the dot stays too */
             static int keep = -1; if (keep < 0) { const char *e = getenv("F117_AIR_REACH_DOT"); keep = !(e && atoi(e) == 0); }
             int32_t zg = 0;
             for (int c = 0; c < 3; c++) zg += air_fixmul(g_air_orig[c][2], v[c]);
@@ -2841,7 +3288,7 @@ static int wide_air_exec(void *user, machine_t *m, unsigned k)
                 if (range > 0x7FFF) range = 0x7FFF;
                 g_air_late[g_air_nlate].i = unit; g_air_late[g_air_nlate].range = range; g_air_late[g_air_nlate].m = m;
                 g_air_late[g_air_nlate].pt[0] = x; g_air_late[g_air_nlate].pt[1] = y; g_air_late[g_air_nlate].pt[2] = (int16_t)rd16(m->mem, ss, (uint16_t)(sp + 6));
-                g_air_late[g_air_nlate].colour = 0xFF0Fu; g_air_nlate++;
+                g_air_late[g_air_nlate].colour = 0xFF0Fu; g_air_late[g_air_nlate].tw = 0.0; g_air_nlate++;
             }
         }
         wide_dot_at_entry(m, ds, ss, sp, (model && ret != 0x9DFD) ? 0 : ret);
@@ -2853,10 +3300,10 @@ static int wide_air_exec(void *user, machine_t *m, unsigned k)
  * wall-time budget is spent, and is resumed where it stopped on the next call of rerun_step. Same thread, so the observer, the recompiled-code runtime and the thread-local
  * state behave as in rerun_draw. A copy run without a budget (rerun_draw) does not use the fiber. Elsewhere the copy yields only between machine slices. */
 #ifdef _WIN32
-static void *g_fiber, *g_main_fiber;
-static int g_in_fiber, g_fiber_done;
-static double g_deadline_ms = 1e300;
-static int g_fiber_failed;
+static F117_TLS void *g_fiber, *g_main_fiber;
+static F117_TLS int g_in_fiber, g_fiber_done;
+static F117_TLS double g_deadline_ms = 1e300;
+static F117_TLS int g_fiber_failed;
 /* F117_COPY_THREAD=1 (Part B, off by default): a Stage 2 scene copy runs on a thread of its own (rerun_step_scene), start to finish, while the display loop carries on; the loop only
  * polls for the end. The thread has its own observer and fixes state (thread-local), and parks at the copy's yield points while the runtime changes its program table (a module load or
  * an override switch: recomp_set_quiesce), when the job in flight is marked stale and its result is dropped. */
@@ -2885,8 +3332,8 @@ static void rerun_yield_point(void)
     }
 #endif
 }
-static machine_t *g_run_machine;
-static uint64_t g_run_limit;
+static F117_TLS machine_t *g_run_machine;
+static F117_TLS uint64_t g_run_limit;
 /* the copy's machine loop: until the frame closes, the instruction limit or a fault */
 static int copy_run_body(void)
 {
@@ -2910,14 +3357,14 @@ static void CALLBACK copy_fiber_proc(void *arg)
 /* ---- A copy run in slices (Part B, Stage 2): rerun_begin does the setup, rerun_step runs the copy for a wall-time budget and puts the real observer back in between, so the
  * display loop can spend a few milliseconds a frame on a copy instead of seventeen at once. The copy needs the snapshots only in rerun_begin (it takes its own copy of the
  * memory and of the fixes' state there); one copy at a time. rerun_draw below is begin and step without a budget. */
-static struct {
+static F117_TLS struct {
     int running, began, ok, check;
     rerun_list *out;
     const machine_t *real_machine;
     uint64_t start, limit, a_icount;
     int (*marker_next_exec)(void *, machine_t *, unsigned);
 } g_job;
-static void *g_cpend, *g_cfix;     /* the copy's own observer and fixes state, kept while the real ones are in place between slices */
+static F117_TLS void *g_cpend, *g_cfix;     /* the copy's own observer and fixes state, kept while the real ones are in place between slices */
 
 static int marker_copy_exec(void *user, machine_t *m, unsigned k)
 {
@@ -3281,13 +3728,38 @@ static void rerun_quiesce_request(void)
     if (!g_q_parked && !g_thr_done) fprintf(stderr, "[rerun] the copy thread did not park within 5 s; going on\n");
 }
 static void rerun_quiesce_release(void) { InterlockedExchange(&g_q_flag, 0); }
+static struct {
+    machine_t copy, before;
+    uint8_t *copy_mem, *before_mem;
+    void *pending, *fix_pending, *fix_after, *cpend, *cfix;
+    rerun_list *out;
+    int done, blocked, proj_k, walk_k, air_k, air_ret_k, probe_label_k, probe_marker_k;
+    int job_running, job_began, job_ok, job_check;
+    rerun_list *job_out;
+    const machine_t *job_real_machine;
+    uint64_t job_start, job_limit, job_a_icount;
+    int (*job_marker_next_exec)(void *, machine_t *, unsigned);
+} g_thr_ctx;
 static DWORD WINAPI copy_thread_main(LPVOID u)
 {
     (void)u;
     if (g_thr_init) g_thr_init();
     for (;;) {
         WaitForSingleObject(g_thr_go, INFINITE);
+        g_copy = g_thr_ctx.copy; g_copy.cpu.user = &g_copy; g_before = g_thr_ctx.before;
+        g_copy_mem = g_thr_ctx.copy_mem; g_before_mem = g_thr_ctx.before_mem;
+        g_pending = g_thr_ctx.pending; g_fix_pending = g_thr_ctx.fix_pending; g_fix_after = g_thr_ctx.fix_after;
+        g_cpend = g_thr_ctx.cpend; g_cfix = g_thr_ctx.cfix;
+        g_out = g_thr_ctx.out; g_done = g_thr_ctx.done; g_blocked = g_thr_ctx.blocked;
+        g_proj_k = g_thr_ctx.proj_k; g_walk_k = g_thr_ctx.walk_k; g_air_k = g_thr_ctx.air_k; g_air_ret_k = g_thr_ctx.air_ret_k;
+        g_probe_label_k = g_thr_ctx.probe_label_k; g_probe_marker_k = g_thr_ctx.probe_marker_k;
+        g_job.running = g_thr_ctx.job_running; g_job.began = g_thr_ctx.job_began; g_job.ok = g_thr_ctx.job_ok; g_job.check = g_thr_ctx.job_check;
+        g_job.out = g_thr_ctx.job_out; g_job.real_machine = g_thr_ctx.job_real_machine;
+        g_job.start = g_thr_ctx.job_start; g_job.limit = g_thr_ctx.job_limit; g_job.a_icount = g_thr_ctx.job_a_icount;
+        g_job.marker_next_exec = g_thr_ctx.job_marker_next_exec;
         rerun_step_run(~0ull);
+        g_thr_ctx.done = g_done; g_thr_ctx.blocked = g_blocked;
+        g_thr_ctx.job_running = g_job.running; g_thr_ctx.job_began = g_job.began; g_thr_ctx.job_ok = g_job.ok;
         InterlockedExchange(&g_thr_done, 1);
         SetEvent(g_thr_fin);
     }
@@ -3312,10 +3784,23 @@ int rerun_step_scene(uint64_t budget_ns)
         if (g_thr_h) {
             if (!g_thr_started) {
                 if (!g_job.running) return 1;
+                g_thr_ctx.copy = g_copy; g_thr_ctx.before = g_before;
+                g_thr_ctx.copy_mem = g_copy_mem; g_thr_ctx.before_mem = g_before_mem;
+                g_thr_ctx.pending = g_pending; g_thr_ctx.fix_pending = g_fix_pending; g_thr_ctx.fix_after = g_fix_after;
+                g_thr_ctx.cpend = g_cpend; g_thr_ctx.cfix = g_cfix;
+                g_thr_ctx.out = g_out; g_thr_ctx.done = g_done; g_thr_ctx.blocked = g_blocked;
+                g_thr_ctx.proj_k = g_proj_k; g_thr_ctx.walk_k = g_walk_k; g_thr_ctx.air_k = g_air_k; g_thr_ctx.air_ret_k = g_air_ret_k;
+                g_thr_ctx.probe_label_k = g_probe_label_k; g_thr_ctx.probe_marker_k = g_probe_marker_k;
+                g_thr_ctx.job_running = g_job.running; g_thr_ctx.job_began = g_job.began; g_thr_ctx.job_ok = g_job.ok; g_thr_ctx.job_check = g_job.check;
+                g_thr_ctx.job_out = g_job.out; g_thr_ctx.job_real_machine = g_job.real_machine;
+                g_thr_ctx.job_start = g_job.start; g_thr_ctx.job_limit = g_job.limit; g_thr_ctx.job_a_icount = g_job.a_icount;
+                g_thr_ctx.job_marker_next_exec = g_job.marker_next_exec;
                 g_thr_started = 1; g_thr_done = 0; ResetEvent(g_thr_fin); SetEvent(g_thr_go);
             }
             if (budget_ns == ~0ull) WaitForSingleObject(g_thr_fin, INFINITE);
             if (!g_thr_done) return 0;
+            g_done = g_thr_ctx.done; g_blocked = g_thr_ctx.blocked;
+            g_job.running = g_thr_ctx.job_running; g_job.began = g_thr_ctx.job_began; g_job.ok = g_thr_ctx.job_ok;
             g_thr_started = 0;
             return 1;
         }
@@ -3327,6 +3812,11 @@ int rerun_step_scene(uint64_t budget_ns)
 int rerun_draw(const rerun_snap *a, const rerun_snap *b, double t, rerun_list *out, int check)
 {
     if (!rerun_begin(a, b, t, out, check)) return 0;
+    /* The feed already closed this picture at a blocking hold. Waiting for
+     * the next phase here would exhaust the copy budget and drop the scene. */
+    g_end_at_present = a->held && b && b->valid &&
+        b->m.cpu.icount > g_job.limit;
     while (!rerun_step(~0ull)) {}
+    g_end_at_present = 0;
     return g_job.ok;
 }

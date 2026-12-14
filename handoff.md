@@ -1,31 +1,45 @@
 # Handoff
 
-## Current state: 8 December 2026 (read first)
+## Current state, 14 December 2026 (read first)
 
 **Limit this file to 10,000 characters** (`py tools/progress.py --title` warns). This section is the only current one: replace it, do not
 stack another above it. Older text stays in git: `git log -p -- handoff.md docs/archive`.
 
-Keep each [owner issue](docs/owner-issues.md) until the owner agrees to close it. See the [compositor audit](docs/gpu-compositor.md)
-for timings and the [margin audit](docs/wide-margin-audit.md) for wide-view evidence.
+Keep each [owner issue](docs/owner-issues.md) until the owner agrees to close it. Timings: [compositor audit](docs/gpu-compositor.md) "Step 4".
 
-**Phase 2 is complete.** P1 and P2v4 are 100.00% (P2v4, 8 Dec: P2v3 plus the lockstep at every gate seed; `docs/p2v4-failures.tsv`). A fixture-only matched byte needs a reason in
+**Phase 2 is complete.** P1 and P2v4 are 100.00% (`docs/p2v4-failures.tsv`). A fixture-only matched byte needs a reason in
 `docs/reference-reviewed.tsv`. After any change to matched code, refresh the census before trusting `--title`.
 
-**Start here (8 Dec, after the release).** Released `v2026.12.08` from master (source-only setup ZIP, root `recomplauncher.json` checked against the RecompLauncher schema). Since `v2026.12.07-2`: joysticks, HOTAS throttles, pedals and switches (R94, needs testers' hardware) and the 8 Dec audit: 109 unused developer switches removed (52 kept, listed in `docs/presentation.md`), a throttle stop rule, relocation bounds and dead code. Audit checks: 864/864 CTests, statehash `dd47aec12ff0547b`, renderer gate pass, all 63 routes IDENTICAL. **P2v4 (8 Dec):** the four routines that mismatched at seeds `0xC0FFEE` and `0xb55501e20ab6`, and SETUP 1429's coverage floor, were fixture inputs the game cannot produce (code bytes a fixture had changed; a constant argument), fixed in `tests/func_lockstep.c`; the whole table passed at all three seeds. The DBOPL batching was reverted: `--audio-dump` is not reproducible run to run.
+**Released** `v2026.12.09-2` (latest). On master since: R97, R98, R100, R101 copy cuts (`20f028fe`, `0199952f`, `7befa16d`), R102 (`263dd7d`, 63/63 routes exact), [R103 audio](docs/r103-audio.md) (`7c53a7ca` speech + `bb625033` live Music/Effects/Speech levels, byte-identical defaults), R104, and R105 (`SEA` on in Recommended, `QUIZ` alone off; owner approved 12 Dec).
 
-1. **R88 & baselines.** `dd47aec12ff0547b` is the required final hash at 4.8 G (`guards.sh statehash`). Source `private/step6/gate_env.sh` (`+ F117_FLAT_UNSCALE=0` when comparing against older baselines) before guard checks. On 7 Dec, the 127 changed guard rows (`4,375,016,397..4,699,016,397`, rows `476..800`) were proved strictly inside the cockpit MAP window (`4,013` px, `0` outside, `0` non-warning in `r70-smooth-arcs-proof-20261207/proof.json`) and updated (Unix LF) in `baseline` and `baseline-farair`. Always run bash scripts with `C:/Program Files/Git/bin/bash.exe` (never WSL).
-2. **Owner review & closures (7 Dec).** Owner reviewed `Desktop/ONShots` (`20261207-bottom-left-mountain-before-after.png`, `20261207-map-warning-arcs-before-after.png`, `20261206-busy-green-terrain-flicker-before-after.png`, `R50`, `R53`, `R75`, `R76`) and closed `R41`, `R50`, `R53`, `R70`, `R75`, `R76`, and `R90`. Elevated quiet PresentMon `-Mode quick` on `84385B8B...` (`bg 1.67–2.54%`) qualified all 4 flights on try #1 (`0` drops across `113,689` frames, `MsGPUActive` post-5s `p50 6.41–6.61 / p99 6.83–6.98 ms`, `0` multi-frame stalls outside 2 Tab readbacks, `1` mid-flight `33.3 ms` miss in 32 min; `run_presentmon.py` quiet threshold raised `3.0% -> 5.0%`), and post-R90 unsynced 4K `airair` `5.5–6.0 G` (`3FB2D7B7...`) measured `p50 5.92 / p95 12.04 / max 16.25 ms` (`0 >16.7`). Owner waived the 42-run visible matrix and 0.16 s 3D-entry `33.3 ms` ticks and marked **R39** closed (7 Dec).
-3. **Current verification (7 Dec, `3FB2D7B7...`).** `private/step6/gate.sh gate_20261207_mtn_map_arcs` verified statehash `dd47aec12ff0547b`, live GPU vs CPU `0` diff (`3,481×3`), both `4608x1800` shots `0` diff, `12/12` host acceptance, 12-shard `func_lockstep` (`2,600` routines / `5,615,865` states / `0` mismatching), `805/805` + `57/57` CTest, and `12/12` guard streams across all 901 rows (verified byte-identical after normalizing the 6 updated baseline files to LF). Both `Desktop\ONTests\` (`30` updated runtime files) and `D:\F117A-Scratch-Files\r39-presentmon-20261206\frozen\` (`35`-entry `sha256.json`, `verify_frozen(): OK`) match `3FB2D7B7...`.
-4. **4K/60+ headroom & open A3.** Prior hidden 7-flight `suite7_lossless_all` on `84385B8B...` cut `airair` `comp p50` to `5.39 ms` (`7G p95 15.93 ms`, `worker p95 5.42–8.60 ms`, `0` self-caused `>33 ms` post-seek). Separate `gate_scan.sh` (`private/step6/r39_lossless_opts_a3_scan.txt`) still flags `late 2.25 G` (`1`), `airair` (`20`), and `long2` (`9`); exact-phase `r39-step3-a3` already cleared `6.60 G` and `long2` `PATCH`/`TEXTURE`.
+**R101 4K/60 (prior pass, 12–13 Dec).** Alternating GPU buffers at 60 Hz vsync passed [all eight flights](docs/gpu-compositor.md#alternating-gpu-buffers) visibly (`F117_ROTATE_BUFFERS=0` restores previous). `F117_OVERLAP_COPY=1` stays opt-in after [16 normal/4-core runs](docs/frame-benchmark.md#secret-and-long2-normal-vs-reduced-cpu-decision-13-dec-2026). VSync, Low-latency copy and Screen shake are in Video settings (`1b063eba`).
+
+**R101 4K/120** The 13 Dec baseline lacked gpu_hw_far_vs.dxil. The old gate covered the default path. Its opt-in timing cannot establish performance with complete scenery. The display is 4K/60 only. Off/Auto/On is in Video and needs restart. Auto uses Remastered GPU above 65 Hz or VSync off. R106 owner chose B in both Remastered paths. See docs/coastline-reconstruction.md. Matched code and Original remain unchanged.
+
+**Release HELD at 6c97ff6b.** Owner requested release after 4K/60 passes. No tag published. [14 Dec checks, commands and recovered parity paths](docs/frame-benchmark.md#14-december-release-checks). Runway held first picture. Airair missed on picture two after seek (21.18/25.21 ms). Continuous Airair cleared that stretch but hit 23.36 ms at 3.044569203 G, 22.04 ms GPU fence. Count it. Reject warm14a. Clock ramp is a lead only.
+
+**Next /goal** Fix both Airair cases hidden, then ask before fullscreen verification. Rebuild, gate and repackage before release. Then tune [120 Hz](docs/r101-120-plan.md): profile1214d worker p99 Long2 8.83, Today 8.25, Airair 9.36 ms with 7.934 s lost. Keep Off default.
+
+**14 Dec checks** r106refs1214 GATE-PASS. 805+63 tests, 5,615,851 lockstep states exact, 12/12 host. R106 owner approved. 22/901 Runway hashes changed per distance, all 24 changed Maximum pixels match Original-distance Remastered. r106control14 restored all 15 historical comparisons. New baseline[-farair]-r106 references documented in tools/renderer_bench/README.md. Three fixed-clock shots exact.
+
+**Measuring traps:** a replay's pictures before "replay seek done" are inline copies (copy ahead off): airair's "1.13% late" were all
+there (airair's seek ends at 5.4 G, long2's 10.8 G, secret's 8.1 G). Test exes need every `*.dxil` beside them; a run's first 2 s differ
+run to run; compare two runs of each build, alternating; fingerprints (`fp.sh`) only from sequential runs; never `start /wait` from Git Bash;
+ask before any visible run (screensaver off); no game runs during a gate.
+
+**Reviews.** R93 and R104 approved. R102 dot swap approved, projected strokes corrected, 63/63 routes exact. R103 DAC speech +12.53 dB over engine, GOG SB Pro 2 +11.87. Keep gain. Clips in Desktop/ONShots/20261212-R103-speech. R94 awaits hardware, R95 reporter confirmation, R97 owner check and R98 listening on real hardware.
+
+**Baselines.** `dd47aec12ff0547b` is the required hash at 4.8 G (`guards.sh statehash`). Source `private/step6/gate_env.sh`
+(`+ F117_FLAT_UNSCALE=0` against older baselines) before guard checks. Gate: `private/step6/gate.sh NAME` (about 29 min; latest
+`r106refs1214`, 14 Dec). Run bash scripts with `C:/Program Files/Git/bin/bash.exe` (never WSL).
 
 **Hardware drawing is the default** (owner, 3 Dec); `F117_HW_RASTER=0` turns it off and the guards pin it off (exact compositor).
-**Renderer evidence** (`docs/renderer-audit.md`): R72 closed; precipitation likely absent. Replay each flight with
-its own sound setup (same file), and take the Original's picture before blaming Remastered:
-`D:/F117A-Scratch-Files/partb1203/o2.sh FLIGHT CLOCK original|enhanced|remastered TAG`.
+Copy ahead is the default (`F117_COPY_AHEAD=0` off). **Renderer evidence** (`docs/renderer-audit.md`): replay each flight with its own
+sound setup, and take the Original's picture before blaming Remastered: `D:/F117A-Scratch-Files/partb1203/o2.sh FLIGHT CLOCK original|enhanced|remastered TAG`.
 
-**Staging a view:** merge key records into a copy of `input.log` (Shift+F2: `K <clock> 2A`, `3C`, `BC`, `AA`).
+**Staging a view:** merge key records into a copy of `input.log` (Shift+F2: `K <clock> 2A`, `3C`, `BC`, `AA`), or `F117_POKE=CLOCK:43B86:8400` (long2 chase view).
 
-**The seven test flights** (`private/partb/flicker/scan.sh` has their clocks):
+**The eight test flights** (`private/partb/flicker/scan.sh` has clocks; `proftime8.py` has seeks and ends):
 
 | Name | Recording |
 |---|---|
@@ -36,6 +50,7 @@ its own sound setup (same file), and take the Original's picture before blaming 
 | busy | `session-20261015-203305` |
 | airair | `D:/F117A-Scratch-Files/route-sessions/airair_type7` |
 | secret | `D:/F117A-Scratch-Files/route-sessions/secret_airstrip_return` |
+| today | `session-20261203-103228` |
 
 ## Build and run
 

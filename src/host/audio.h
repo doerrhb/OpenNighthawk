@@ -15,7 +15,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "soundpolicy.h"
 typedef struct audio audio_t;
+void audio_set_levels(audio_t *a, const int levels[SP_KINDS]);
+void audio_opl_voice(audio_t *a, uint64_t icount, uint8_t reg, uint8_t val, sp_kind kind);
+void audio_speaker_music(audio_t *a, int music);
 
 /* GOG DOSBox's configured OPL/mixer rate. Output is stereo int16. */
 #define AUDIO_RATE 44100
@@ -36,10 +40,19 @@ void     audio_speaker_event(audio_t *a, uint64_t icount, uint8_t port61,
 /* The speaker model (speaker.h: 0 realsound, the default; 1 pwm). Choose it
  * before the first speaker change; returns zero otherwise. */
 int      audio_set_speaker_model(audio_t *a, int model);
+/* R103: AdLib speech. With no Sound Blaster, ASOUND.117 plays digitized speech
+ * on OPL channel 0 (frequency 0, key-on, one carrier level per sample), far
+ * quieter than the Sound Blaster DAC it uses when one is present. On (the
+ * default), those levels are decoded back to the 8-bit samples and played as
+ * a DAC would; the carrier is held silent. Off plays them on the OPL. */
+void     audio_set_speech_dac(audio_t *a, int on);
 /* Enable before rendering starts. Returns zero with a diagnostic on failure. */
 int      audio_enable_mt32(audio_t *a, const char *control, const char *pcm,
                            char *error, size_t error_size);
 /* Returns zero if the enabled backend rejects a message. */
+/* When parsing on the host, advance at each byte and deliver complete messages. */
+void audio_midi_advance(audio_t *a, uint64_t icount);
+int audio_midi_message(audio_t *a, const uint8_t *msg, size_t len);
 int      audio_midi_byte(audio_t *a, uint64_t icount, uint8_t byte);
 /* Render everything up to icount into the internal buffer. */
 void     audio_advance(audio_t *a, uint64_t icount);
