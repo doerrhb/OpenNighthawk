@@ -30,10 +30,11 @@ int main(void)
     }
 
     {
-        int m = find("music-volume"), e = find("effects-volume"), v = find("speech-volume");
-        CHECK(m >= 0 && e >= 0 && v >= 0);
+        int mv = find("master-volume"), m = find("music-volume"), e = find("effects-volume"), v = find("speech-volume");
+        CHECK(mv >= 0 && m >= 0 && e >= 0 && v >= 0);
         settings_load(&s, "");
-        CHECK(s.value[m] == 100 && s.value[e] == 100 && s.value[v] == 100);
+        CHECK(s.value[mv] == 50 && s.value[m] == 100 && s.value[e] == 100 && s.value[v] == 100);
+        s.value[mv] = 75;
         s.value[m] = 0;
         s.value[e] = 37;
         s.value[v] = 99;
@@ -42,7 +43,21 @@ int main(void)
         CHECK(ini);
         settings_load(&s, ini);
         free(ini);
-        CHECK(s.value[m] == 0 && s.value[e] == 37 && s.value[v] == 99);
+        CHECK(s.value[mv] == 75 && s.value[m] == 0 && s.value[e] == 37 && s.value[v] == 99);
+        static const char *const source[] = { "mac-volume", "roland-volume", "adlib-volume", "speaker-volume" };
+        for (int i = 0; i < 4; ++i) {                    /* 0 to 200 by source; each choice is its own number, and live */
+            const int at = find(source[i]);
+            const setting_def *d = settings_defs(NULL) + at;
+            CHECK(at >= 0 && d->live && d->def == 100);
+            for (int k = 0; k <= 200; ++k) CHECK(atoi(d->choices[k]) == k);
+            CHECK(!d->choices[201]);
+            s.value[at] = 200 - i;
+        }
+        ini = settings_apply(&s, "");
+        CHECK(ini);
+        settings_load(&s, ini);
+        for (int i = 0; i < 4; ++i) CHECK(s.value[find(source[i])] == 200 - i);
+        free(ini);
     }
 
     {
@@ -440,7 +455,15 @@ int main(void)
         settings_key_event(&s, SKEY_LEFT);
         CHECK(s.value[s.cursor] == 99 && s.changed_live);
         settings_key_event(&s, SKEY_RIGHT);
-        CHECK(count == 12);                     /* eleven audio rows and Back */
+        {
+            const int at = s.cursor;                  /* the source sliders stop at 200 */
+            s.cursor = find("roland-volume");
+            s.value[s.cursor] = 199;
+            settings_key_event(&s, SKEY_RIGHT); settings_key_event(&s, SKEY_RIGHT);
+            CHECK(s.value[s.cursor] == 200);
+            s.cursor = at;
+        }
+        CHECK(count == 19);                     /* eighteen audio rows (Mac-only sounds and Mac engine since 16 Dec 2026) and Back */
         for (int i = 0; i < count - 1; ++i) CHECK(settings_group(defs[menu[i]].key) == SETTINGS_AUDIO);
         settings_key_event(&s, SKEY_ESC);
         settings_reset_defaults(&s);

@@ -27,20 +27,28 @@ int main(int argc, char **argv)
     char path[1024];
     snprintf(path, sizeof path, "%s/322.wav", dir); write_wav(path, 1000, 11025, 192);   /* music id 36 */
     snprintf(path, sizeof path, "%s/304.wav", dir); write_wav(path, 500, 22050, 64);     /* effect id 4 */
+    snprintf(path, sizeof path, "%s/200.wav", dir); write_wav(path, 1000, 11025, 192);   /* music id 38 */
     macsound *s = macsound_load(dir, 44100);
     CHECK(s);
     CHECK(macsound_resource(36) == 322 && macsound_resource(4) == 304 && macsound_resource(21) == 0);
-    CHECK(macsound_resource(3) == 0 && macsound_resource(29) == 323 && macsound_resource(30) == 325 && macsound_resource(331) == 323);
-    CHECK(macsound_resource(31) == 0 && macsound_resource(2) == 0 && macsound_resource(32) == 0);
+    CHECK(macsound_resource(3) == 0 && macsound_resource(29) == 323 && macsound_resource(30) == 325 && macsound_resource(31) == 323);
+    CHECK(macsound_resource(2) == 0 && macsound_resource(32) == 307);
+    CHECK(macsound_resource(37) == 321 && macsound_resource(38) == 200 && macsound_resource(39) == 0);
     CHECK(macsound_has(s, 36) && macsound_has(s, 4) && !macsound_has(s, 5) && !macsound_has(s, 37));
     CHECK(!macsound_play(s, 5));
-    /* 322.wav is 1000 samples at 11025 Hz: 4000 frames at 44100; level 192 is +64*256 */
+    /* 200.wav is 1000 samples at 11025 Hz: 4000 frames at 44100; level 192 is +64*256 */
     enum { N = 6000 };
     static int16_t out[N * 2];
-    CHECK(macsound_play(s, 36));
+    CHECK(macsound_has(s, 38) && macsound_play(s, 38));                     /* the rescue page: 200 once */
     macsound_mix(s, out, N);
     CHECK(out[0] == 64 * 256 && out[1] == 64 * 256);
     CHECK(out[3999 * 2] > 16000 && out[4100 * 2] == 0);                     /* ends where the recording does */
+    /* the awards (36) repeat 322 until the stop, as the Mac's player does */
+    memset(out, 0, sizeof out);
+    CHECK(macsound_play(s, 36));
+    macsound_mix(s, out, N);
+    CHECK(out[3999 * 2] == 64 * 256 && out[4000 * 2] == 64 * 256 && out[(N - 1) * 2] == 64 * 256);
+    macsound_stop_all(s);
     /* two sounds add */
     memset(out, 0, sizeof out);
     CHECK(macsound_play(s, 36) && macsound_play(s, 4));
@@ -83,6 +91,13 @@ int main(int argc, char **argv)
         memset(o, 0, sizeof o);
         macsound_mix(sp, o, 100);
         CHECK(o[0] == 0);
+        CHECK(macsound_play(sp, 36));                                                             /* the source's own gain, on top of the levels */
+        macsound_set_gain(sp, 50);
+        macsound_mix(sp, o, 1);
+        CHECK(o[0] == 8192);
+        macsound_set_gain(sp, 100);
+        macsound_stop_all(sp);
+        memset(o, 0, sizeof o);
         int levels[SP_KINDS] = {0, 50, 0};
         CHECK(macsound_play(sp, 36) && macsound_play(sp, 4) && macsound_play_tick(sp, 43, 1));
         macsound_mix_levels(sp, o, 1, levels);
@@ -96,6 +111,28 @@ int main(int argc, char **argv)
         macsound_mix_levels(sp, o + 4, 129, levels);
         CHECK(o[258] == 4096 && o[260] == 6144);
         macsound_free(sp);
+    }
+    {   /* the Mac's engine (main.c, --mac-engine): 311 once, then 500 repeated until it is stopped; 312 is not loaded here */
+        snprintf(path, sizeof path, "%s/311.wav", dir); write_wav(path, 100, 11025, 192);   /* 400 frames of +64*256 */
+        snprintf(path, sizeof path, "%s/500.wav", dir); write_wav(path, 50, 11025, 64);     /* 200 frames of -64*256 */
+        macsound *e = macsound_load(dir, 44100);
+        CHECK(e && macsound_has_resource(e, 311) && macsound_has_resource(e, 500) && !macsound_has_resource(e, 312));
+        CHECK(!macsound_play_resource(e, 312, 0, 0));
+        static int16_t o[2000 * 2];
+        CHECK(macsound_play_resource(e, 311, 0, 500));
+        macsound_mix(e, o, 400);                                                /* exactly the first recording: the loop must follow */
+        macsound_mix(e, o + 800, 1600);
+        CHECK(o[0] == 64 * 256 && o[399 * 2] == 64 * 256 && o[400 * 2] == -64 * 256 && o[1999 * 2] == -64 * 256);
+        macsound_stop_resource(e, 500);                                         /* the stop (25): silence */
+        memset(o, 0, sizeof o);
+        macsound_mix(e, o, 10);
+        CHECK(o[0] == 0);
+        CHECK(macsound_play_resource(e, 311, 0, 500) && macsound_resource_playing(e, 500) && macsound_resource_playing(e, 311));
+        macsound_stop_resource(e, 500);                                         /* stopped while still starting: the loop never comes */
+        CHECK(!macsound_resource_playing(e, 500) && !macsound_resource_playing(e, 311));
+        macsound_mix(e, o, 1000);
+        CHECK(o[0] == 0 && o[999 * 2] == 0);
+        macsound_free(e);
     }
     puts("mac sound passes");
     return 0;

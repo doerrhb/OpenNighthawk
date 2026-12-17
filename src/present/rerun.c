@@ -11,6 +11,7 @@ extern unsigned g_decl[6];     /* remaster_live.c: why the native batch declined
 #include "../fixes/fixes.h"
 
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,7 +62,7 @@ void rerun_list_free(rerun_list *l)
 
 static F117_TLS rerun_list *g_out;
 static F117_TLS int g_done;            /* the frame closed: a phase after the present */
-static int g_end_at_present;
+static F117_TLS int g_end_at_present;   /* per copy: with two copies in flight the other one's must not clear it (a copy at a blocking hold then ran to its limit, 25 ms, and was dropped) */
 static rerun_collector g_collector;
 
 static void append(char kind, uint64_t icount, const int32_t *v, int n)
@@ -133,7 +134,7 @@ static void on_phase(void *u, uint64_t icount) { (void)u; append('P', icount, NU
 /* the same records the presentation's feed asks for (drawfeed.c), without page dumps */
 static const f117_observer g_copy_obs = { .user = NULL, .frame_phase = on_phase, .vertex = on_vertex, .prim = on_prim,
                                           .sources = 1, .hud = 1, .bands = 1 };
-static f117_observer g_copy_audit_obs;
+static F117_TLS f117_observer g_copy_audit_obs;
 
 /* ---- the copy -------------------------------------------------------------- */
 
@@ -146,6 +147,18 @@ static F117_TLS machine_t g_before;
 static F117_TLS uint8_t *g_before_mem;
 static F117_TLS int g_blocked;
 
+void (*rerun_note_to)(const char *text);
+void rerun_note(const char *fmt, ...)
+{
+    char text[320];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(text, sizeof text, fmt, ap);
+    va_end(ap);
+    if (rerun_note_to) rerun_note_to(text);
+    else fputs(text, stderr);
+}
+
 /* No DOS operation, including a chained call to its native stub, may touch
  * the host from a speculative draw. BIOS/device operations use the copy. */
 static int copy_int(cpu_t *c, uint8_t vec)
@@ -156,7 +169,7 @@ static int copy_int(cpu_t *c, uint8_t vec)
         const unsigned ah = c->r[R_AX] >> 8;
         if (vec != 0x20 && (ah == 0x0B || ah == 0x2C)) return dos_int_hook(c, vec);
         static int reports;
-        if (reports++ < 4) fprintf(stderr, "[rerun] blocked DOS vector %02X AX %04X at %04X:%04X\n", vec, c->r[R_AX], c->op_cs, c->op_ip);
+        if (reports++ < 4) rerun_note("[rerun] blocked DOS vector %02X AX %04X at %04X:%04X\n", vec, c->r[R_AX], c->op_cs, c->op_ip);
         if (machine_of(c) == &g_copy) g_blocked = 1;
         machine_of(c)->exited = 1;
         c->stop_at = 0;
@@ -883,6 +896,9 @@ static int walk_second(machine_t *m)
  * all) are left to it. The copy only: the live machine is never touched. */
 typedef struct { int32_t x, y, z; int16_t cx, cy; uint8_t ring, type, entry; } far_inst;
 static far_inst *g_inst; static size_t g_ninst, g_cap_inst; static uint64_t g_world_key;
+#ifdef _WIN32
+static SRWLOCK g_inst_lock = SRWLOCK_INIT;
+#endif
 /* The objects are listed cell by cell (row-major per ring), so a window of cells is a few runs of the list: cell_first[ring][row * side + column] is where a cell's
  * objects start, with one more entry at the end. */
 static uint32_t *g_cell_first[5]; static int g_cell_lo[5], g_cell_side[5];
@@ -950,8 +966,15 @@ F117_TLS static int g_far_darken = -1;   /* the far pick being placed by the gam
 int rerun_far_darken(void) { return g_far_darken; }
 int rerun_scale_shift(void) { return g_scale_shift ? g_scale_shift : (g_coarse_busy ? 2 : 0); }
 
+/* The bytes the list of world objects is built from (world_build, cell_tile), and no others: a change here rebuilds the list (about 83,000 objects, 2 to 2.7 ms in one copy).
+ * Each block is 200h bytes, as the game loads it (VGAME 0xE946: 32 tiles of 16 cells). Until 15 December 2026 this read 204h: past 9D40's block lies [9F42], an angle
+ * the game changes in flight, so the same list was rebuilt every few pictures. A tile number over 31 would read past its block: then the old length is kept. */
 static uint64_t world_key(const machine_t *m, uint16_t ds)
 {
+    unsigned over = 0;
+    for (unsigned k = 0; k < 256; k++) over |= m->mem[(((uint32_t)ds << 4) + (uint16_t)(0x9F98 + k)) & 0xFFFFF] & 0xE0u;
+    for (unsigned k = 0; k < 0x200; k++) over |= m->mem[(((uint32_t)ds << 4) + (uint16_t)(0x9D40 + k)) & 0xFFFFF] & 0xE0u;
+    const unsigned block_bytes = over ? 0x204 : 0x200;
     uint64_t h = 1469598103934665603ull;
 #define MIX(v) (h = (h ^ (uint64_t)(uint8_t)(v)) * 1099511628211ull)
     for (int i = 0; i < 12; i++) MIX(m->mem[(((uint32_t)ds << 4) + 0x506 + i) & 0xFFFFF]);
@@ -964,7 +987,7 @@ static uint64_t world_key(const machine_t *m, uint16_t ds)
     for (unsigned k = 0; k < 64; k++) MIX(m->mem[(((uint32_t)ds << 4) + (uint16_t)(0xB03C + k)) & 0xFFFFF]);
     for (unsigned k = 0; k < 256; k++) MIX(m->mem[(((uint32_t)ds << 4) + (uint16_t)(0x9F98 + k)) & 0xFFFFF]);
     static const uint16_t blocks[3] = { 0x9934, 0x9B38, 0x9D40 };
-    for (int b = 0; b < 3; b++) for (unsigned k = 0; k < 0x204; k++) MIX(m->mem[(((uint32_t)ds << 4) + (uint16_t)(blocks[b] + k)) & 0xFFFFF]);
+    for (int b = 0; b < 3; b++) for (unsigned k = 0; k < block_bytes; k++) MIX(m->mem[(((uint32_t)ds << 4) + (uint16_t)(blocks[b] + k)) & 0xFFFFF]);
 #undef MIX
     return h;
 }
@@ -1148,10 +1171,11 @@ static int far_sort_exact_on(size_t n)
 static int far_sort_exact(far_pick *p, size_t n, uint32_t *perm)
 {
     static F117_TLS farsort_rec *rec; static F117_TLS far_pick *out; static F117_TLS size_t rcap;
-    if (rcap < n) {
-        farsort_rec *r2 = (farsort_rec *)realloc(rec, n * sizeof *rec); if (r2) rec = r2;
-        far_pick *o2 = (far_pick *)realloc(out, n * sizeof *out); if (o2) out = o2;
-        rcap = rec && out ? n : 0;
+    if (rcap < n) {                                            /* half as much again: grown to the exact count it was moved at nearly every copy of a climbing count */
+        const size_t nc = n + n / 2;
+        farsort_rec *r2 = (farsort_rec *)realloc(rec, nc * sizeof *rec); if (r2) rec = r2;
+        far_pick *o2 = (far_pick *)realloc(out, nc * sizeof *out); if (o2) out = o2;
+        rcap = r2 && o2 ? nc : rcap;
     }
     if (rcap < n) return 0;
     for (size_t i = 0; i < n; i++) { rec[i].key = ((uint64_t)(uint32_t)p[i].level << 32) | p[i].distance_squared; rec[i].idx = (uint32_t)i; }
@@ -1177,11 +1201,11 @@ static int far_permute_batch(const uint32_t *perm, size_t n, rerun_native *spec,
 {
     static F117_TLS rerun_native *ts; static F117_TLS unsigned char *te, *tt; static F117_TLS size_t cap;
     if (n > cap) {
-        rerun_native *a = (rerun_native *)realloc(ts, n * sizeof *a); if (a) ts = a;
-        unsigned char *b = (unsigned char *)realloc(te, n); if (b) te = b;
-        unsigned char *c = (unsigned char *)realloc(tt, n); if (c) tt = c;
+        rerun_native *a = (rerun_native *)realloc(ts, (n + n / 2) * sizeof *a); if (a) ts = a;
+        unsigned char *b = (unsigned char *)realloc(te, n + n / 2); if (b) te = b;
+        unsigned char *c = (unsigned char *)realloc(tt, n + n / 2); if (c) tt = c;
         if (!a || !b || !c) return 0;
-        cap = n;
+        cap = n + n / 2;
     }
     for (size_t k = 0; k < n; k++) { ts[k] = spec[perm[k]]; te[k] = elig[perm[k]]; tt[k] = took[perm[k]]; }
     memcpy(spec, ts, n * sizeof *ts); memcpy(elig, te, n); memcpy(took, tt, n);
@@ -1196,7 +1220,7 @@ static void far_sort_picks(far_pick *p, size_t n)
     if (n < 2) return;
     if (far_sort_exact_on(n) && far_sort_exact(p, n, NULL)) return;
     if (use_qsort || n > 0x7FFFFFFF) { qsort(p, n, sizeof *p, far_pick_cmp); return; }
-    if (cap < n) { far_pick *q = (far_pick *)realloc(tmp, n * sizeof *tmp); if (!q) { qsort(p, n, sizeof *p, far_pick_cmp); return; } tmp = q; cap = n; }
+    if (cap < n) { far_pick *q = (far_pick *)realloc(tmp, (n + n / 2) * sizeof *tmp); if (!q) { qsort(p, n, sizeof *p, far_pick_cmp); return; } tmp = q; cap = n + n / 2; }
     static F117_TLS unsigned count[2048];
     far_pick *from = p, *to = tmp;
     for (int pass = 0; pass < 4; pass++) {
@@ -1435,11 +1459,11 @@ static int far_permute_batch_par(const uint32_t *perm, size_t n, rerun_native *s
     if (!far_prep_par_on(n)) return far_permute_batch(perm, n, spec, elig, took);
     static F117_TLS rerun_native *ts; static F117_TLS unsigned char *te, *tt; static F117_TLS size_t cap;
     if (n > cap) {
-        rerun_native *a = (rerun_native *)realloc(ts, n * sizeof *a); if (a) ts = a;
-        unsigned char *b = (unsigned char *)realloc(te, n); if (b) te = b;
-        unsigned char *c = (unsigned char *)realloc(tt, n); if (c) tt = c;
+        rerun_native *a = (rerun_native *)realloc(ts, (n + n / 2) * sizeof *a); if (a) ts = a;
+        unsigned char *b = (unsigned char *)realloc(te, n + n / 2); if (b) te = b;
+        unsigned char *c = (unsigned char *)realloc(tt, n + n / 2); if (c) tt = c;
         if (!a || !b || !c) return 0;
-        cap = n;
+        cap = n + n / 2;
     }
     far_perm_job j = { perm, n, spec, ts, elig, took, te, tt, g_choose_parts, 0 };
     g_choose_par(far_perm_part, &j, j.parts);
@@ -1467,8 +1491,20 @@ static int far_scenery_body(machine_t *m)
     uint16_t arguments[8];
     for (int i = 0; i < 8; i++) arguments[i] = rd16(m->mem, ss, (uint16_t)(c->r[R_SP] + 2 + 2 * i));
     const uint64_t key = world_key(m, ds);
+#ifdef _WIN32
+    AcquireSRWLockShared(&g_inst_lock);
+    if (key != g_world_key || !g_ninst) {
+        ReleaseSRWLockShared(&g_inst_lock);
+        AcquireSRWLockExclusive(&g_inst_lock);
+        if (key != g_world_key || !g_ninst) { world_build(m, ds); g_world_key = key; }
+        ReleaseSRWLockExclusive(&g_inst_lock);
+        AcquireSRWLockShared(&g_inst_lock);
+    }
+    if (!g_ninst) { ReleaseSRWLockShared(&g_inst_lock); return 0; }
+#else
     if (key != g_world_key || !g_ninst) { world_build(m, ds); g_world_key = key; }
     if (!g_ninst) return 0;
+#endif
     const uint32_t eye_long[3] = { arguments[2] | (uint32_t)arguments[3] << 16, arguments[4] | (uint32_t)arguments[5] << 16, arguments[6] | (uint32_t)arguments[7] << 16 };
     int64_t eye_l[5][3];                                                    /* the eye in each level's units, 810's rounding */
     for (int l = 1; l <= 4; l++) for (int a = 0; a < 3; a++) eye_l[l][a] = cell_scaled(l, eye_long[a]);
@@ -1563,7 +1599,12 @@ static int far_scenery_body(machine_t *m)
                 choose_buf *b2 = (choose_buf *)realloc(bufs, nc * sizeof *b2);
                 if (r2) rows = r2;
                 if (b2) { memset(b2 + rows_cap, 0, (nc - rows_cap) * sizeof *b2); bufs = b2; }
-                if (!r2 || !b2) return 0;
+                if (!r2 || !b2) {
+#ifdef _WIN32
+                    ReleaseSRWLockShared(&g_inst_lock);
+#endif
+                    return 0;
+                }
                 rows_cap = nc;
             }
             rows[nrows].ring = ring_i; rows[nrows].cy = cy; nrows++;
@@ -1577,12 +1618,26 @@ static int far_scenery_body(machine_t *m)
         if (!serial && g_choose_par && g_choose_parts > 1 && nrows >= 8) { cx.parts = g_choose_parts; g_choose_par(far_choose_part, &cx, cx.parts); }
         else far_choose_part(&cx, 0);
         size_t total = 0;
-        for (int j = 0; j < nrows; j++) { if (bufs[j].fail) return 0; total += bufs[j].n; }
+        for (int j = 0; j < nrows; j++) {
+            if (bufs[j].fail) {
+#ifdef _WIN32
+                ReleaseSRWLockShared(&g_inst_lock);
+#endif
+                return 0;
+            }
+            total += bufs[j].n;
+        }
         if (total > pick_cap) {
             size_t nc = pick_cap ? pick_cap : 1024;
             while (nc < total) nc *= 2;
             far_pick *q = (far_pick *)realloc(picks, nc * sizeof *picks);
-            if (!q) { pick_cap = npick = 0; return 0; }
+            if (!q) {
+                pick_cap = npick = 0;
+#ifdef _WIN32
+                ReleaseSRWLockShared(&g_inst_lock);
+#endif
+                return 0;
+            }
             picks = q; pick_cap = nc;
         }
         for (int j = 0; j < nrows; j++) {
@@ -1590,6 +1645,9 @@ static int far_scenery_body(machine_t *m)
             npick += bufs[j].n; tr_seen += bufs[j].seen; tr_culled += bufs[j].culled; tr_deep += bufs[j].deep;
         }
     }
+#ifdef _WIN32
+    ReleaseSRWLockShared(&g_inst_lock);
+#endif
     far_yield();       /* a sliced copy can give the display loop its turn between the far scenery's phases too (choosing, sort, the batch were one stretch of 7 to 8 ms that no slice budget could split) */
     /* R101 step 4 (F117_FAR_SORT_OVERLAP, default on, 0 off): when the helpers will place the picks (the batch below), the calling thread sorts them as its own share of
      * that batch while the helpers place them unsorted (each pick is made alone, whatever its place), and the results are put in the sorted order after; the commits,
@@ -1607,7 +1665,7 @@ static int far_scenery_body(machine_t *m)
          * 7B28 to 7DFF, the part angle words from [7D4E]) and outside every model bank they read. Else no overlap. */
         unsigned clear = 0; uint32_t lo = 0xFFFFFFFFu, hi = 0;          /* distinct bytes: the loop clears each once, later picks of it find the bit clear */
         uint16_t distinct[257];
-        static uint32_t stamp[32768], gen;                               /* the byte depends on the model word only: each looked at once a copy */
+        static F117_TLS uint32_t stamp[32768], gen;                               /* the byte depends on the model word only: each looked at once a copy */
         if (++gen == 0) { memset(stamp, 0, sizeof stamp); gen = 1; }
         for (size_t k = 0; k < npick; k++) {
             if (picks[k].own || !picks[k].defers) continue;
@@ -1923,9 +1981,9 @@ static F117_TLS int g_air_k = -1, g_air_done; static int g_air_pct = 100;
 /* R41/R42 groundwork (F117_WIDE_AIR_PROBE=1, diagnostic): the game's own matrix is left alone and, at the return of the aircraft loop's call of 0xB5DC (9BDF),
  * the point's true camera-space x', y', z' and screen position are computed from the unwidened matrix and compared with what the routine stored in [4A10]/[4A18]. */
 static F117_TLS int g_air_ret_k = -1;
-static int16_t g_air_orig[3][3];       /* the matrix words as the game left them, [vector component][axis] (B082 + 6c + 2a) */
+static F117_TLS int16_t g_air_orig[3][3];       /* the matrix words as the game left them, [vector component][axis] (B082 + 6c + 2a) */
 static F117_TLS int16_t g_air_r[3][3], g_air_w[3][3];   /* F117_WIDE_DOTS: this frame's matrix divided by the reach only, and also with the x row widened */
-static int16_t g_air_ow[3][3];                 /* F117_WIDE_DOTS: the game's own matrix with only the x row widened (a model of a caller without the reach) */
+static F117_TLS int16_t g_air_ow[3][3];                 /* F117_WIDE_DOTS: the game's own matrix with only the x row widened (a model of a caller without the reach) */
 /* The offset 0xB5DC turns into the body frame: ([C0D0] - x, (alt - [2DF4]) >> 5, y - [C0DE]) as B792 pairs them with the matrix's rows, in the
  * outside view ([C0A6] bit 7) less the camera's own offset, the 32-bit [BA3C] - [B2B4], [B788] - [2DF4] and [C056] - [B77E], each >> 5 (0x0EF74). */
 static void air_vector(machine_t *m,uint16_t ds, int16_t x, int16_t y, int16_t alt, int16_t v[3])
@@ -1950,7 +2008,7 @@ static void air_camera_offset(machine_t *m, uint16_t ds, int cam[3])
     cam[0] = -v[0]; cam[1] = -v[1]; cam[2] = -v[2];
 }
 static int g_air_dots = -1;              /* F117_WIDE_DOTS (default on, 0 disables): per-call matrix (true placement for dots) and margin dots (R41/R42) */
-static int g_air_last_model;             /* F117_WIDE_DOTS: the last 0xB5DC call goes on to draw a 3D model (widened matrix) */
+static F117_TLS int g_air_last_model;             /* F117_WIDE_DOTS: the last 0xB5DC call goes on to draw a 3D model (widened matrix) */
 static int16_t air_fixmul(int16_t a, int16_t b)      /* VGAME 104E:0000: (a * b) shifted right 14, rounded by the next bit, then the sums are 32-bit in B792 */
 {
     const int32_t q = (int32_t)a * (int32_t)b;
@@ -3734,7 +3792,7 @@ static struct {
     void *pending, *fix_pending, *fix_after, *cpend, *cfix;
     rerun_list *out;
     int done, blocked, proj_k, walk_k, air_k, air_ret_k, probe_label_k, probe_marker_k;
-    int job_running, job_began, job_ok, job_check;
+    int job_running, job_began, job_ok, job_check, end_at_present;
     rerun_list *job_out;
     const machine_t *job_real_machine;
     uint64_t job_start, job_limit, job_a_icount;
@@ -3756,7 +3814,7 @@ static DWORD WINAPI copy_thread_main(LPVOID u)
         g_job.running = g_thr_ctx.job_running; g_job.began = g_thr_ctx.job_began; g_job.ok = g_thr_ctx.job_ok; g_job.check = g_thr_ctx.job_check;
         g_job.out = g_thr_ctx.job_out; g_job.real_machine = g_thr_ctx.job_real_machine;
         g_job.start = g_thr_ctx.job_start; g_job.limit = g_thr_ctx.job_limit; g_job.a_icount = g_thr_ctx.job_a_icount;
-        g_job.marker_next_exec = g_thr_ctx.job_marker_next_exec;
+        g_job.marker_next_exec = g_thr_ctx.job_marker_next_exec; g_end_at_present = g_thr_ctx.end_at_present;
         rerun_step_run(~0ull);
         g_thr_ctx.done = g_done; g_thr_ctx.blocked = g_blocked;
         g_thr_ctx.job_running = g_job.running; g_thr_ctx.job_began = g_job.began; g_thr_ctx.job_ok = g_job.ok;
@@ -3794,7 +3852,7 @@ int rerun_step_scene(uint64_t budget_ns)
                 g_thr_ctx.job_running = g_job.running; g_thr_ctx.job_began = g_job.began; g_thr_ctx.job_ok = g_job.ok; g_thr_ctx.job_check = g_job.check;
                 g_thr_ctx.job_out = g_job.out; g_thr_ctx.job_real_machine = g_job.real_machine;
                 g_thr_ctx.job_start = g_job.start; g_thr_ctx.job_limit = g_job.limit; g_thr_ctx.job_a_icount = g_job.a_icount;
-                g_thr_ctx.job_marker_next_exec = g_job.marker_next_exec;
+                g_thr_ctx.job_marker_next_exec = g_job.marker_next_exec; g_thr_ctx.end_at_present = g_end_at_present;
                 g_thr_started = 1; g_thr_done = 0; ResetEvent(g_thr_fin); SetEvent(g_thr_go);
             }
             if (budget_ns == ~0ull) WaitForSingleObject(g_thr_fin, INFINITE);

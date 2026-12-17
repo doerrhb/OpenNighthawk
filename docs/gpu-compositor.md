@@ -837,3 +837,92 @@ Full-screen 3840×2160, r101-visible-low1 compared with r101-visible-rotate1. Ti
 Zero intervals over 20.833 ms in 54,164, including 47 in Runway's initial pair. Peak plan age including that pair was 46.083 ms. All eight runs had complete GPU correlations, zero audio underruns and zero game time lost. Long2 game p99 rose from 3.43 to 4.84 ms in this comparison.
 
 F117_OVERLAP_COPY=1 opts in when rotating buffers and the copy thread are active. Unset or 0 keeps the earlier planning default. In r101-rotate-profile-pairs1 the same binary ran hidden Long2 in baseline, overlap, overlap, baseline order. All four held 60 Hz with zero misses. Mean game times were 1.204, 1.202, 1.315 and 1.236 ms. Game p99 varied even between controls (3.55 and 5.40 ms). Worker time excluding fence waits at p99 was 6.78, 7.00, 7.13 and 6.54 ms. Keep the additional worker headroom by default. These are elapsed times, not CPU utilization.
+
+## The display's own size (16 December 2026)
+
+Always on with the GPU renderer since the evening of 16 December (the owner: "I don't think we need an option"); before that the option `--remaster-resolution display` (Video: 3-D resolution; R107), stretched by default. Below, "stretched" is the old picture. Until this date every "4K" picture and timing in these documents was a 3840 x 1800 canvas that the display
+stretched to 3840 x 2160: Picture detail step n is 200n lines, and the game's pixels are 1.2 times as tall as wide.
+
+- **How.** The canvas (`tw` x 200n) and all the geometry stay as they were. `gpu_compose_in.rw`, `rh` give the size of the raster targets and of the finished texture, so
+  the same triangles fall on more pixels and no proportion can change. Values a pixel across are scaled (line depth slopes, light centres, the lights' scissor). A light under
+  four pixels is rounded to whole pixels, so it does not change between one and two as it moves. `replace_hw_tex.hlsl` takes the scene at its own pixel and the game's
+  picture (cockpit, HUD, text) through the same linear stretch the display applied before.
+- **Size.** The window's own when the step is the one that fits its height (`240n <= lines < 240(n + 1)`), else `240n` lines. A window with no more lines than the canvas
+  keeps the canvas.
+- **4:3.** Windows no wider than 4:3, and Remastered view 4:3, use the CPU compositor in `stretched`. In `display` they are a wide picture without margins, in a 4:3 box,
+  on the hardware path.
+- **Limits.** Hardware drawing with GPU present only. The compute compositor draws the canvas; its picture is then stretched (`remaster_stretch`).
+- **Without the GPU** (16 December, evening; the owner: "I rather have it be true resolution than the weird stretch"). The CPU compositor draws the scene at the same size
+  (`draw_scene_ex` with separate scales across and down) and `own_part` puts the game's picture over it as `own_size_px` does. Lines and lights keep the game pixel's
+  shape, 1.2 times as tall as wide (`remaster_target.pen_ky`). Against the GPU's pictures (Runway, Long2, 3840 x 2160, eight pictures): 0.004 to 0.02% of pixels differ by
+  more than 8 levels (0.07 to 0.14% with square lines and lights). The checks of one compositor against the other keep the canvas, and so do the guards:
+  their baselines are the canvas's, so `guards.sh` sets `F117_OWN_SIZE=0` (the canvas, stretched; a checker switch only), as it pins hardware drawing and the
+  copy ahead off. Host acceptance's moving scenes take the default and scale the 16:9 picture back to the 1280 x 600 view they check (nearest pixel: they look for exact colours). The first gate of this build
+  (`r107own1216`) failed only there: every guard picture and four scenes came out at the window's size. With the switch and the scaling,
+  those stages passed again on the same build (`r107own1216b`: 15 of 15 guard sets identical; `r107own1216c`: host acceptance 12 of 12).
+  `F117_GPU_COMPOSE_CHECK` and `F117_REMASTER_THREADCHECK` turn it off. A window resized between a picture's two halves drops that picture's GPU half.
+
+**Checks** (hidden replays, fixed cadence, eight flights, four pictures each; `D:/F117A-Scratch-Files/fullheight/shots.py`, `cmp.py`):
+
+- `stretched`: 12 wide and 12 4:3 pictures identical to the build before, 0 pixels different.
+- `display` against the old picture stretched, 3840 x 2160: no vertical shift, 0.02 to 0.37% of pixels differ by more than 8 levels, all at edges and small lights.
+- A light at the edge of the object that hides it can appear or go (two on Runway at 2.628 G). The same lights come and go between steps 8, 9, 10 and 12 of the old way:
+  one pixel at the light's centre decides.
+- Lights in motion (Today, 40 pictures): change from picture to picture 5.0% of their brightness against 5.2% before.
+- 1920 x 1080, 2560 x 1600, 3440 x 1440, 5120 x 1440, 1366 x 768, 1600 x 1024, 1600 x 1200 and 1280 x 1024: the scene is drawn at the window's size (its 4:3 box in the last two).
+- 216 window resizes in one flight: no failure.
+
+**Speed** (16 December, idle PC, hidden window, no vsync, two copies in flight, 120 Hz cadence, `F117_COLLECT_SYNC=0`; one run each, `bench/t4k_stretched` and
+`bench/t4k_display`; hitches are intervals over 10.42 ms in flight):
+
+| Flight | Stretched: pictures a second, hitches, longest ms | Display: the same |
+|---|---|---|
+| Runway | 228.3, 0, 7.43 | 225.5, 0, 7.01 |
+| Late | 195.0, 0, 8.19 | 196.8, 0, 8.17 |
+| Long1 | 200.4, 0, 8.64 | 204.1, 0, 7.71 |
+| Long2 | 166.2, 0, 9.02 | 167.0, 0, 8.92 |
+| Busy | 225.5, 0, 8.49 | 225.1, 0, 8.07 |
+| Airair | 182.5, 0, 9.85 | 181.1, 0, 9.67 |
+| Secret | 241.2, 0, 6.59 | 241.6, 0, 6.65 |
+| Today | 178.4, 1, 10.51 | 180.0, 0, 8.21 |
+
+No game time lost in any run. Outside that count, the last 1.5 s of Secret (176 pictures after the 3-D scene is cleared) are composed on the main thread in one go. That route read
+each finished picture back and uploaded it again: median 9.2 ms stretched, 13.9 ms in `display`. In `display` it is now shown from the texture, as on the worker's route: 5.7 ms
+(`t4k2_display`; 14 pictures there identical). One picture there waits 35 to 170 ms, at clock 8.46615 G: VGAME.EXE has ended, END.EXE is starting, and the render copy
+runs into its startup code (`[rerun] blocked DOS vector`). It is not in flight; stretched had a 41 ms interval at the same place.
+A hidden window does not show the cost of delivery, so:
+
+**Full screen at 3840 x 2160, 60 Hz, vsync** (16 December, 18:40 to 19:00, idle PC, game in front, `remaster-resolution = display`, the other settings as a player has them;
+`D:/F117A-Scratch-Files/r101-120-1215d/vis.py`, `bench/vis_display`; one run each, not interrupted; late is over 20.83 ms):
+
+| Flight | Pictures a second | Pictures timed | Late | p99, longest ms |
+|---|---|---|---|---|
+| Runway | 59.99 | 3,392 | 3 (all in the opening pictures) | 16.86, 33.14 |
+| Late | 60.00 | 4,299 | 1 | 16.78, 23.96 |
+| Long1 | 60.00 | 8,999 | 0 | 16.79, 16.96 |
+| Long2 | 60.03 | 4,802 | 2 | 16.75, 34.11 |
+| Busy | 60.00 | 8,999 | 0 | 16.80, 16.91 |
+| Airair | 60.01 | 13,334 | 0 | 16.79, 18.44 |
+| Secret | 60.00 | 2,336 | 0 | 16.81, 16.88 |
+| Today | 60.00 | 7,999 | 0 | 16.77, 17.18 |
+
+No game time lost, no sound gaps. Late's one is 0.1 s after the replay's seek. Long2's two (34.11 ms at 11.0596 G, 26.14 ms at 11.0666 G) are 4.3 and 4.4 s after its seek; in
+the first the game's own step took 28 ms, the worker 16.5 ms as usual. Not explained, and not compared with a stretched run that evening (the 12 December stretched run had two on Long2 at other clocks).
+The `[health] at exit` line's "pictures late" counts nearly every picture in these runs and in those of 12 December: it counts a picture that is not ready on a loop pass, not one
+shown late.
+
+### The late pictures of that run (16 December, evening)
+
+**The opening of a mission: fixed.** The menus and the loading screen leave the graphics card in its lowest power state (RTX 3060: 210 MHz graphics, 405 MHz memory; about 1,800 and
+7,501 under load, read through NVML). It sped up only after about a quarter of a second of real work, so the first three to five pictures of a mission took 20 to 46 ms. The loading screen's
+warm-up (`gpu_compose_warmup_pass`) now also runs the full-size last step over the empty targets, 32 to 96 times a batch, one batch at a time, for the 0.8 s the loading screen is up.
+Runway, hidden, 60 Hz with vsync: 3 to 5 late pictures in every run before, 0 in five runs of five after; no game time lost. 110 opening pictures and 32 later ones identical to the
+build before. `F117_HOLD_WARMUP_LOAD=N` fixes the number (0: the old behaviour).
+
+**The others: not repeated.** In the first full-screen run a step that takes 3 to 7 ms took 18 to 35 ms about 13 times on six flights: the render copy mostly, the game's own step
+sometimes. The card was not slow. Three of them showed as late pictures (Late 1, Long2 2); the rest were absorbed. `F117_STALL_DIAG=MS` writes each step over MS milliseconds with its
+thread's own CPU time, page faults and file operations. Run again full screen the same evening (20:30 to 20:50, this build, `bench/v3_base` and `v3_prio`), with the diagnostic and a
+recorder of the other programs' CPU time: Runway, Late, Long1, Long2 and Airair at normal priority, then the last four with `F117_PROCESS_PRIORITY=3` (above-normal priority, no power
+throttling): **0 late pictures in all nine runs** (34,829 pictures timed at normal priority, longest 16.97 ms; 31,433 at the higher one, longest 17.01 ms), no game time lost. The only
+steps over 15 ms were each flight's first render copy, which builds its templates (20 to 26 ms, page faults 7,500 to 21,000), as expected. The earlier stalls' cause is not known;
+the priority change is not needed and stays a test switch.

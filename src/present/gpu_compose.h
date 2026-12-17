@@ -46,6 +46,11 @@ typedef struct {
     const uint32_t *palette;        /* 256 colours (0xAARRGGBB): the AND / OR / stipple fills */
     int w, h;                       /* the game's picture, in fine pixels */
     int tw;                         /* the canvas width (the wide picture) */
+    int rw, rh;                     /* the pixels the scene is drawn and shown on, when not tw x h (0: tw x h): the display's own. All coordinates here stay in the tw x h
+                                     * picture: the game's pixels are 1.2 times as tall as wide, so 3840 x 1800 fills 3840 x 2160 of the display. Drawn at that size the
+                                     * scene has its own detail in every pixel, and the game's own picture (cockpit, HUD, text) gets the linear stretch the display gave the
+                                     * whole picture before.
+                                     * Hardware path with the fused replace step only; anything else is refused and the CPU compositor draws h rows. */
     int xoff;                       /* where the game's picture starts on the canvas */
     int x0, x1, y0, y1;             /* the game's 3D window in the picture's pixels */
     int complete;                   /* the scene owns its background */
@@ -63,6 +68,10 @@ typedef struct {
     const gpu_far_inst *far_inst;
     uint32_t nfar_inst;
     gpu_far_proj far_proj;
+    const void *raw_prims;          /* optional remaster_prim[] for direct HW vertex build */
+    uint32_t nraw_prims;
+    double raw_cx, raw_cy, raw_sx, raw_sy, raw_line_w;
+    int raw_far_light_perspective;
 } gpu_compose_in;
 
 /* shader_dir holds gpu_bands_fast.dxil, gpu_polys.dxil, gpu_strokes.dxil, gpu_replace.dxil and gpu_present.dxil. NULL when there is no usable GPU device. */

@@ -144,8 +144,10 @@ logic unless it says it is a fix; "optional" means off until you ask for it):
 ## Quick start
 
 When installing through RecompLauncher on 64-bit Windows, select the GOG or Steam game
-folder containing `VGAME.EXE`. Easy Setup downloads build tools after you
-accept their licences and builds OpenNighthawk locally. Allow 5 to 15 minutes
+folder containing `VGAME.EXE`, and under Add-ons, if you have them, your Macintosh copy of
+F-117A (for its recorded sounds) and a folder of MT-32 ROM files (for Roland music).
+Easy Setup downloads build tools after you accept their licences, copies your game
+files into the install's library, and builds OpenNighthawk locally. Allow 5 to 15 minutes
 and about 2 GB of temporary disk space.
 
 1. **Own the game.** Buy F-117A on [Steam](https://store.steampowered.com/app/328920/) or
@@ -223,12 +225,15 @@ a PC with neither installed has not yet been verified.
 The game is translated and compiled on your machine from your own copy.
 Source releases contain no game data, generated C or prebuilt game executable.
 When publishing a release, package the tagged source with
-`py tools/package-source.py --ref TAG --out OUTSIDE_REPO\OpenNighthawk-setup-TAG-windows-x64.zip`.
+`py tools/package-source.py --ref TAG --out OUTSIDE_REPO\OpenNighthawk-setup-TAG-Windows-x64.zip`.
 The packager requires a valid format-1 `recomplauncher.json` at the ZIP root.
 RecompLauncher reruns its `prepare` step for each new release, rebuilding from
-the player's game copy.
+the copy of the game in the install's library (`keeps_copy`), so the player's own
+copy is not needed again.
 Setup installs the game (about 35 MB) to `%LOCALAPPDATA%\Programs\OpenNighthawk`
-unless you choose another folder, adds the shortcuts you ask for and an entry in
+unless you choose another folder, copies your game files (and any Mac sounds and MT-32
+ROMs you give it) into the install's `library`, which the game then reads instead of
+your installation ([the library](docs/setup-user-guide.md#the-library)), adds the shortcuts you ask for and an entry in
 Windows Settings, Apps, and removes its build files (about 1.4 GB) when it
 finishes. Your pilots are kept outside the install folder, and running setup
 again updates an existing install in place. Original game files are read, not
@@ -309,10 +314,13 @@ set (and, for Munt, `mt32-roms`).
 | `--opl dbopl\|nuked` | GOG DOSBox's OPL2 synthesizer (default), or Nuked OPL3 in OPL2 mode; both output at 44,100 Hz |
 | `--speaker realsound\|pwm` | smoothed digitised speaker speech (default), or the original PWM carrier |
 | `--adlib-speech dac\|opl` | the AdLib driver's speech at Sound Blaster DAC loudness (default), or the original quiet OPL method |
+| `--mac-volume N`, `--roland-volume N`, `--adlib-volume N`, `--speaker-volume N` | the volume of each sound source, 0-200; 100 (default) balances them |
 | `--sound ask\|adlib\|roland\|speaker` | the sound driver SETUP is answered with; `ask` (default) shows SETUP's own questions |
 | `--adlib-effects`, `--no-adlib-effects` | with Roland music, whether the AdLib effects driver plays the effects beside it |
 | `--mac-sounds DIR` | use the Macintosh recordings (`NNN.wav`) in DIR where the Mac version has one |
 | `--music-source`, `--sound-source default\|mac\|dos` | which version's music or effects play: the best available (default), the Macintosh recordings, or the DOS drivers |
+| `--mac-only-sounds yes\|no` | with effects from the Mac recordings, the Mac's sounds where DOS is silent: the hangar door as a flight opens, countermeasures empty, the pause opening and closing, the transfer's approval (default `no`) |
+| `--mac-engine yes\|no` | with effects from the Mac recordings, the Mac's recorded engine (start, running loop, stop) in place of the DOS engine, whose pitch follows the airspeed (default `no`) |
 | `--mt32-seed N` | a fixed random seed for Munt, so the same input renders the same audio (needs `--mt32-control` and `--mt32-pcm`) |
 
 **Picture**

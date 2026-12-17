@@ -65,6 +65,7 @@
 #include "keys.h"
 #include "host_clock.h"
 #include "runhealth.h"
+#include "bgwrite.h"
 #include "rashader.h"
 #include "config.h"
 #include "mt32.h"
@@ -83,6 +84,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <psapi.h>
 #include <intrin.h>
 #include <mmsystem.h>
 #include <objbase.h>
@@ -97,6 +99,7 @@ typedef struct {
     int             audio_failed;
     midistream      midi;
     midi_levels     parts;
+    int             roland_munt;   /* Munt plays the Roland, in our own mix */
     FILE           *record;           /* --record: every input as it is applied */
     int             roland_out;       /* Roland MIDI goes somewhere: Munt or a Windows MIDI device */
     int             roland_unheard;   /* the game sent Roland MIDI with nowhere to play it */
@@ -166,6 +169,37 @@ static void work_meter_init(void)
 #else
     g_cyc_per_ms = 1.0;           /* no thread cycle counter here: the CPU column reads 0 */
 #endif
+}
+/* F117_STALL_DIAG=MS: each step of the game, of the render copy or of one of the copy's helpers that took longer than MS milliseconds, with the thread's own CPU time in it
+ * and the process's page faults and file operations meanwhile. Wall time far over the CPU time: the thread waited or was not given a core. */
+typedef struct { uint64_t ns, cyc; unsigned long faults; unsigned long long io; } stall_mark;
+static double g_stall_ms;                 /* 0: off */
+static void stall_counts(stall_mark *m)
+{
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pm; IO_COUNTERS io;
+    memset(&pm, 0, sizeof pm); memset(&io, 0, sizeof io);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), &pm, sizeof pm); GetProcessIoCounters(GetCurrentProcess(), &io);
+    m->faults = pm.PageFaultCount; m->io = io.WriteOperationCount + io.ReadOperationCount + io.OtherOperationCount;
+#else
+    m->faults = 0; m->io = 0;
+#endif
+}
+static stall_mark stall_begin(void)
+{
+    stall_mark m; memset(&m, 0, sizeof m);
+    if (g_stall_ms > 0) { stall_counts(&m); m.cyc = thread_cycles(); m.ns = SDL_GetTicksNS(); }
+    return m;
+}
+static void stall_end(const stall_mark *m, const char *what)
+{
+    if (!m->ns) return;
+    const double wall = (double)(SDL_GetTicksNS() - m->ns) / 1e6;
+    if (wall < g_stall_ms) return;
+    const double cpu = (double)(thread_cycles() - m->cyc) / g_cyc_per_ms;
+    stall_mark e; stall_counts(&e);
+    rerun_note("[stall] at %.1f ms: %s took %.1f ms, its thread's CPU time %.1f ms; page faults %lu, file operations %llu\n",
+               (double)m->ns / 1e6, what, wall, cpu, e.faults - m->faults, e.io - m->io);
 }
 static void work_meter_frame_cyc(double wall_ms, double wait_ms, uint64_t cyc)
 {
@@ -248,6 +282,15 @@ static drawlive g_live;
 static uint64_t g_presented;          /* VGA frames shown from the replay */
 static int g_scale, g_age, g_line_width; /* optional presentation settings */
 static int g_fit_scale;               /* --presentation enhanced: --present-scale from the display's height */
+/* Hybrid sound, the Mac's own moments (owner 16 Dec 2026; off by default since that evening: "I'm increasingly thinking we shouldn't play
+ * the mac only sounds at all, or at least have them off by default"). --mac-only-sounds (off): the Mac's recordings where DOS is silent,
+ * the hangar door as a flight opens (324), countermeasures empty (307), the pause opening and closing (325), the Transfer Request's
+ * approval (325, the Mac's APPROVED stamp; DOS signs there); --mac-engine (off): the Mac's engine,
+ * 311 then the loop 500, and 312, in place of the DOS engine (ids 24 and 25; the DOS note from the airspeed, 23, is not played). Both
+ * only when effects come from the Mac recordings. The watched VGAME entries (docs/sound-code-proof.md): */
+static int g_mac_only, g_mac_engine;
+static unsigned g_hk_door = ~0u, g_hk_empty = ~0u, g_hk_pause = ~0u, g_hk_engine = ~0u, g_hk_stamp = ~0u;
+static int g_pause_open, g_door_done;
 static int g_sub_normal, g_sub_top, g_shot_note_on = 1;   /* --subtitle-size normal, --subtitle-position top, --screenshot-note no */
 static refresh_mode g_refresh_opt;
 static int g_vsync_opt = 1, g_low_latency_opt = 0, g_screen_shake = 1;   /* --vsync, --low-latency, --screen-shake */
@@ -366,7 +409,8 @@ static const char *g_far_light_choice = "perspective"; /* Far light size: origin
 static const char *g_detail_choice = "full"; /* Model detail: full (every model at its finest version, the default) or original (by distance, as the game does) */
 static SDL_Texture *g_wtex;
 static uint32_t *g_wpix;
-static int g_ww, g_wh;
+static int g_ww;                       /* the wide canvas's width, in the game's fine pixels (200 * g_scale of them down) */
+static int g_rw, g_wh;                 /* the finished wide picture's size: the same, or the display's own (own_size_on) */
 static int g_wide_shown;               /* the last presented picture was the wide one: the mouse maps through it */
 static int g_wide_filled;              /* g_wpix holds the picture composed this time */
 static int g_wide_cockpit;             /* the wide picture's frame shows the front cockpit */
@@ -382,13 +426,30 @@ static int g_gpu_tex_fresh;              /* the picture composed this time is in
 static int gpu_tex_mode(void);           /* 0 the readback path, 1 texture only, 2 texture and readback into g_wpix */
 #define WIDE_IS(t) ((t) == g_wtex || (t) == g_gtex[0] || (t) == g_gtex[1])
 
-/* The width, in fine pixels, of the wide picture the window wants, or 0 when it is not wider than 4:3 (then the 4:3 picture is used). */
+static int own_size_on(void);
+/* Where the wide picture goes in the window: all of it, or with own_size_on a 4:3 box in the middle of a window that is not wider than 4:3 (or with --remaster-view 4:3). Whole
+ * pixels, so a picture of the box's own size is drawn one to one. 1 when it is the 4:3 box. */
+static int wide_rect(SDL_Rect *r)
+{
+    int ow = 0, oh = 0;
+    SDL_GetRenderOutputSize(g_ren, &ow, &oh);
+    *r = (SDL_Rect){ 0, 0, ow, oh };
+    if (oh <= 0 || ow <= 0 || !own_size_on()) return 0;
+    if (strcmp(g_view_choice, "4:3") && (double)ow / (double)oh >= 4.0 / 3.0 + 0.04) return 0;
+    if ((long long)ow * 3 >= (long long)oh * 4) r->w = (oh * 4 + 1) / 3; else r->h = (ow * 3 + 2) / 4;
+    r->x = (ow - r->w) / 2; r->y = (oh - r->h) / 2;
+    return 1;
+}
+
+/* The width, in fine pixels, of the wide picture the window wants, or 0 when it is not wider than 4:3 (then the 4:3 picture is used; with own_size_on it is a wide picture
+ * with no margins, 320 * g_scale across). */
 static int wide_width(void)
 {
     if (!g_ren || !g_aspect_on || g_scale < 1) return 0;
+    SDL_Rect box;
+    if (wide_rect(&box)) return 320 * g_scale;
     if (!strcmp(g_view_choice, "4:3")) return 0;                 /* --remaster-view 4:3: the 4:3 Remastered picture, whatever the window's shape */
-    int ow = 0, oh = 0;
-    SDL_GetRenderOutputSize(g_ren, &ow, &oh);
+    const int ow = box.w, oh = box.h;
     if (oh <= 0) return 0;
     const double a = (double)ow / (double)oh;
     if (a < 4.0 / 3.0 + 0.04) return 0;
@@ -396,23 +457,48 @@ static int wide_width(void)
     return wide_w < 320 * g_scale || wide_w > 16384 ? 0 : wide_w;
 }
 
+/* The Remastered scene at the display's own size (R107; until 16 December 2026 an option, `remaster-resolution`, stretched by default). The game's pixels are 1.2 times as tall as wide, so step 9 draws 3840 x 1800 and the display stretched it to
+ * 3840 x 2160; here the scene has every pixel of the 2160. With the step Picture detail picks for this window (the largest that fits) the size is the window's, whatever it is
+ * (1080 lines are 4.5 steps); another step keeps its own detail, 240 square pixels down for each, or the canvas as it is when the window has no more lines than that. The GPU
+ * compositor and, without it, the CPU's (remaster_live_compose); the checks of one against the other keep the 200. */
+static int own_size_on(void)
+{
+    static int can = -1;
+    if (!g_ren) return 0;
+    if (can < 0) {
+        const char *e = getenv("F117_OWN_SIZE");                  /* F117_OWN_SIZE=0: the canvas, stretched (the guards' baselines are the canvas's) */
+        can = !getenv("F117_GPU_COMPOSE_CHECK") && !getenv("F117_REMASTER_THREADCHECK") && !(e && atoi(e) == 0);
+    }
+    return can;
+}
+static void own_size(int *w, int *h)
+{
+    if (!own_size_on()) return;
+    SDL_Rect r;
+    wide_rect(&r);
+    if (r.h >= 240 * g_scale && r.h < 240 * (g_scale + 1) && r.w >= *w) { *w = r.w; *h = r.h; }
+    else if (r.h > *h) *h = 240 * g_scale;      /* a window of fewer lines than the canvas already shows every pixel it has */
+}
+
 /* The texture and the pixels for a wide picture wide_w across (made again when the shape changes). */
 static int wide_prepare(int wide_w)
 {
-    if (g_wtex && g_wpix && g_ww == wide_w) return 1;
+    if (g_wtex && g_wpix && g_ww == wide_w) { int rw = wide_w, rh = 200 * g_scale; own_size(&rw, &rh); if (rw == g_rw && rh == g_wh) return 1; }
     const uint64_t wp0 = SDL_GetTicksNS(); const int wp_old = g_ww;
     if (g_wtex) SDL_DestroyTexture(g_wtex);
     free(g_wpix);
     g_wtex = NULL; g_wpix = NULL;
-    g_ww = wide_w; g_wh = 200 * g_scale;
-    g_wtex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, g_ww, g_wh);
-    g_wpix = (uint32_t *)malloc(sizeof *g_wpix * (size_t)g_ww * g_wh);
+    g_ww = wide_w; g_rw = wide_w; g_wh = 200 * g_scale;
+    own_size(&g_rw, &g_wh);
+    if (g_rw != g_ww || g_wh != 200 * g_scale) remaster_live_set_own_size(g_rw, g_wh); else remaster_live_set_own_size(0, 0);
+    g_wtex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, g_rw, g_wh);
+    g_wpix = (uint32_t *)malloc(sizeof *g_wpix * (size_t)g_rw * g_wh);
     for (int k = 0; k < 2; k++) if (g_gtex[k]) { SDL_DestroyTexture(g_gtex[k]); g_gtex[k] = NULL; }
-    if (g_gpu_present && g_gpu && gpu_compose_make_targets(g_gpu, g_ww, g_wh)) {
+    if (g_gpu_present && g_gpu && gpu_compose_make_targets(g_gpu, g_rw, g_wh)) {
         for (int k = 0; k < 2; k++) {
             SDL_PropertiesID pr = SDL_CreateProperties();
             SDL_SetPointerProperty(pr, SDL_PROP_TEXTURE_CREATE_GPU_TEXTURE_POINTER, gpu_compose_target(g_gpu, k));
-            SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, g_ww);
+            SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, g_rw);
             SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, g_wh);
             SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, SDL_PIXELFORMAT_RGBA32);
             SDL_SetNumberProperty(pr, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
@@ -452,10 +538,17 @@ static const uint8_t *remaster_apply_ex(const uint8_t *hi, const uint8_t *dac, i
 /* The GPU compositor (F117_GPU_COMPOSE=1; docs/gpu-compositor.md): compute passes on a device of its own, the wide Remastered picture read back into the same buffer the CPU
  * compositor fills. It declines a frame it cannot handle and the CPU compositor takes it. F117_GPU_COMPOSE_CHECK=1 runs both and compares. */
 static SDL_Mutex *g_gpu_lock;
+static int own_size_on(void);
+static int gpu_compose_finish_cb(const uint8_t *src, const uint8_t *tag, const uint8_t *dac, uint32_t *wide_out);
 static int gpu_compose_cb(const gpu_compose_in *in, uint32_t *wide_out)
 {
     if (!g_gpu) return 0;
     SDL_LockMutex(g_gpu_lock);
+    if (own_size_on()) {                                   /* the picture is made in the window's texture: shown from there, not read back (33 MB at 4K) and uploaded again */
+        const int begun = gpu_compose_begin(g_gpu, in);
+        SDL_UnlockMutex(g_gpu_lock);
+        return begun && gpu_compose_finish_cb(in->src, in->tag, in->dac, wide_out);
+    }
     const int ok = gpu_compose_run(g_gpu, in, wide_out);
     if (ok && getenv("F117_REMASTER_TIMING")) {            /* where the GPU run's milliseconds go, every 120th picture */
         static double sum_s, sum_g, sum_c; static unsigned n;
@@ -497,7 +590,7 @@ static int gpu_compose_finish_cb(const uint8_t *src, const uint8_t *tag, const u
     if (ok && (tex || (check && wide_out))) g_gpu_tex_fresh = 1;
     if (ok && check && wide_out) {                                           /* the texture against the readback buffer, every 60th picture */
         static uint32_t *back; static size_t cap; static unsigned n, bad_total;
-        const size_t px = (size_t)g_ww * g_wh;
+        const size_t px = (size_t)g_rw * g_wh;
         if (cap < px) { free(back); back = (uint32_t *)malloc(px * 4); cap = back ? px : 0; }
         if (back && gpu_compose_read_target(g_gpu, back)) {
             size_t bad = 0, shown = 0;
@@ -639,7 +732,7 @@ static int wide_make(SDL_Renderer *ren, int aspect)
         return 1;
     }
     g_gpu_tex_fresh = 0;
-    SDL_UpdateTexture(g_wtex, NULL, g_wpix, g_ww * 4);
+    SDL_UpdateTexture(g_wtex, NULL, g_wpix, g_rw * 4);
     g_wshow = g_wtex;
     return 1;
 }
@@ -650,6 +743,10 @@ static sidecar_t *g_side;
 static int g_hook_flight;               /* the loaded program is the flight program: its sound 31 is the bay doors, not START's launch animation */
 static int g_vgame_start_hold;          /* R53: hold the last loading screen after VGAME.EXE loads until the first widescreen Remastered picture is ready */
 static uint64_t g_vgame_start_icount;
+/* High refresh: two copy threads take turns over three record lists and scene instances, and each builds its model templates and buffers on its first copy
+ * (14 to 27 ms each, measured). The hold lasts until every pairing has run once, so none of those first copies is a late picture in the flight. */
+#define START_COPIES_WARM 6
+static int g_start_copies;              /* render copies shown to the hold since the flight program loaded */
 /* The flight program's first step is drawn before its state is set up (heading 000, the wrong weapon, the panel's top
  * missing): the original shows it for about 50 ms. The hold lasts until the picture has none of it. */
 static int vgame_start_ready(uint64_t older, uint64_t newer, double t)
@@ -675,6 +772,12 @@ static int g_adlib_effects = -1;      /* --adlib-effects: the AdLib driver in a 
 static audio_t *g_side_audio;
 static const char *const volume_keys[SP_KINDS] = {"speech-volume", "music-volume", "effects-volume"};
 static int g_levels[SP_KINDS] = {100, 100, 100};
+static int g_master_volume = 50;
+/* The volume of each source, 0 to 200, 100 balanced. What 100 stands for comes from measuring the same sounds from every source
+ * (docs/r103-audio.md): against the AdLib, which keeps its DOSBox level, the Mac recordings are about 7 dB louder, Munt's music about 5 dB
+ * quieter and the PC speaker's radio calls about 14 dB quieter than the Mac's. */
+static const char *const source_keys[SP_SPEAKER + 1] = {NULL, "mac-volume", "roland-volume", "adlib-volume", "speaker-volume"};
+static int g_source_volume[SP_SPEAKER + 1] = {0, 100, 100, 100, 100};
 static char g_driver;
 
 static unsigned sound_word(unsigned offset)
@@ -811,9 +914,38 @@ static void copy_far_air_dot(void *user, double x, double y, double size, int de
     if (COLL()) remaster_live_far_air_dot(COLL(), x, y, size, depth, unit, colour_word);
 }
 
+static int mac_effects(void)         /* the effects come from the Mac recordings (the policy, as for any effect) */
+{
+    return g_mac && sp_choose(SP_SOUND, SP_BIT(SP_MAC) | SP_BIT(SP_ROLAND) | SP_BIT(SP_ADLIB) | SP_BIT(SP_SPEAKER), g_source[SP_SOUND]) == SP_MAC;
+}
 static int on_exec_hook(void *user, machine_t *m, unsigned index)
 {
     (void)user;
+    if (index == g_hk_door || index == g_hk_empty || index == g_hk_pause || index == g_hk_engine || index == g_hk_stamp) {   /* only watched: the original runs on */
+        if (!g_mac_only || !mac_effects()) { g_pause_open = 0; if (index == g_hk_door) g_door_done = 1; return 0; }
+        const char *what = NULL;
+        if (index == g_hk_door) {                                                    /* 1BCE, the flight's frame loop: its first picture follows */
+            if (!g_door_done) { macsound_play_resource(g_mac, 324, 0, 0); what = "hangar door (324)"; }   /* 1BCE is also the loop's top: once a flight */
+            g_door_done = 1;
+        }
+        else if (index == g_hk_stamp) {                                              /* START 28CE, a cel animation starts: from 5E19 it is the */
+            const uint32_t at = ((uint32_t)m->cpu.seg[S_SS] << 4) + m->cpu.r[R_SP];  /* Transfer Request's stamp (event 11h of 5BF0), the Mac's APPROVED */
+            if ((m->mem[at & 0xFFFFF] | m->mem[(at + 1) & 0xFFFFF] << 8) == 0x5E1C) { macsound_play_resource(g_mac, 325, 0, 0); what = "transfer approved (325)"; }
+        }
+        else if (index == g_hk_pause) { macsound_play_resource(g_mac, 325, 0, 0); g_pause_open = 1; what = "pause opens (325)"; }   /* 3A4E, Alt+P */
+        else if (index == g_hk_engine) {                                             /* D41F: the pause's last call is the engine's restart */
+            if (g_pause_open) { macsound_play_resource(g_mac, 325, 0, 0); what = "pause closes (325)"; }
+            g_pause_open = 0;
+        } else {                                                                     /* 462E, release_hold(index): nothing left to release */
+            const uint32_t ss = (uint32_t)m->cpu.seg[S_SS] << 4;
+            const uint16_t sp = (uint16_t)(m->cpu.r[R_SP] + 2);
+            const uint16_t kind = (uint16_t)(m->mem[(ss + sp) & 0xFFFFF] | m->mem[(ss + (uint16_t)(sp + 1)) & 0xFFFFF] << 8);
+            const uint32_t at = ((uint32_t)m->cpu.seg[S_DS] << 4) + (uint16_t)(0x3668 + 2 * kind);
+            if ((int16_t)(m->mem[at & 0xFFFFF] | m->mem[(at + 1) & 0xFFFFF] << 8) <= 0) { macsound_play_resource(g_mac, 307, 0, 0); what = "countermeasures empty (307)"; }
+        }
+        if (what && getenv("F117_SOUND_LOG")) fprintf(stderr, "[sound] Mac-only moment: %s at clock %llu\n", what, (unsigned long long)m->cpu.icount);
+        return 0;
+    }
     if (g_marker_hook != ~0u && index == g_rlive_base + 2)
         rerun_hud_marker_view(m); /* 1450: preserve the scene camera before models/MFDs replace it */
     if (index == g_marker_hook && index < m->exec_hook_n && m->exec_hook[index].ip == 0xB5DC) {
@@ -835,7 +967,7 @@ static int on_exec_hook(void *user, machine_t *m, unsigned index)
             g_stub_passed = -1;
             if (!from_stub && sp_choose(SP_SOUND, (g_mac && macsound_has(g_mac, id) ? SP_BIT(SP_MAC) : 0) | SP_BIT(SP_ROLAND) | SP_BIT(SP_ADLIB) | SP_BIT(SP_SPEAKER), g_source[SP_SOUND]) == SP_ADLIB) side_request(m, id);
         }
-        if (g_side && id == 23) {
+        if (g_side && id == 23 && !(g_mac_engine && mac_effects())) {
             if (getenv("F117_SOUND_LOG")) {
                 const uint16_t arg = (uint16_t)(sp + 2);
                 const uint16_t speed = (uint16_t)(m->mem[(ss + arg) & 0xFFFFF] | m->mem[(ss + (uint16_t)(arg + 1)) & 0xFFFFF] << 8);
@@ -871,8 +1003,17 @@ static int on_exec_hook(void *user, machine_t *m, unsigned index)
             sub_call(&g_sub, words, n, (unsigned long)SDL_GetTicks());
     }
     if (id == 0 && g_mac) macsound_stop_all(g_mac);              /* stop: the DOS drivers silence everything, so do the recordings (a skipped cutscene's music) */
-    const uint16_t mid = id == 31 && g_hook_flight ? 331 : id;     /* the Mac id of the bay-door sound (see macsound_resource) */
-    const int has_mac = g_mac && macsound_has(g_mac, mid);
+    if ((id == 24 || id == 25) && g_mac_engine && mac_effects() && macsound_has_resource(g_mac, 311) && macsound_has_resource(g_mac, 500) &&
+        macsound_has_resource(g_mac, 312)) {                                      /* the Mac's engine: the DOS driver never starts its own */
+        /* DOS asks for 24 again after effects that cut its engine note (a flare, for one); the Mac's engine plays on its own voice */
+        const int running = macsound_resource_playing(g_mac, 500);
+        if (id == 24) { if (!running) macsound_play_resource(g_mac, 311, 0, 500); }
+        else { macsound_stop_resource(g_mac, 500); macsound_play_resource(g_mac, 312, 0, 0); }
+        if (log_requests) fprintf(stderr, "[sound] id %u: Mac engine %s\n", (unsigned)id, id == 25 ? "312" : running ? "already running" : "311 then 500");
+        m->cpu.r[R_AX] = 0;
+        return 1;
+    }
+    const int has_mac = g_mac && macsound_has(g_mac, id);
     if (!has_mac && !g_side) return 0;
     const sp_kind kind = id == 3 || (id >= 36 && id <= 39) ? SP_MUSIC : id >= 41 && id <= 45 ? SP_SPEECH : SP_SOUND;
     /* Whichever DOS driver is loaded; with the AdLib sidecar (--adlib-effects) the loaded driver is Roland's and AdLib
@@ -882,7 +1023,12 @@ static int on_exec_hook(void *user, machine_t *m, unsigned index)
     /* A request the host takes answers as the driver does: the driver's entry 1 returns its handler's result in AX, and the one
      * caller that reads it is the busy-poll (id 2: START, END and PLAYER loop `or ax, ax; jne` until the driver says 0), which is
      * never taken here. Every other call site ignores AX (checked over all of them, docs/sound-code-proof.md), so 0 is right. */
-    if (use == SP_MAC) { const int played = macsound_play_tick(g_mac, mid, m->mem[0x46C]); if (played) m->cpu.r[R_AX] = 0; return played; }
+    if (use == SP_MAC) {
+        const int played = macsound_play_tick(g_mac, id, m->mem[0x46C]);
+        if (played) m->cpu.r[R_AX] = 0;
+        if (log_requests && played) fprintf(stderr, "[sound] id %u: Mac recording %d\n", (unsigned)id, macsound_resource(id));
+        return played;
+    }
     /* The hybrid rule (owner): sound effects are AdLib's, music is Roland's. Ids 4 to 35 are the effects (flight, the front end's picks
      * and marks, the weapons page); id 0 (stop) reaches both drivers; the busy-poll (2), the music (3, 36 to 39), the release (40) and
      * the speech (41 to 45) stay with the driver that is loaded. */
@@ -1055,6 +1201,7 @@ static void upload_due(SDL_Texture *t, const uint32_t *px, int *w, int *h)
 }
 static const uint8_t *g_fine;         /* the finer picture to show, or NULL */
 static FILE *g_present_log;           /* --present-log */
+#define TIMING_BUF (32u << 20)        /* the timing files stay in memory until the run ends: a write to a busy hard disk (15 to 480 ms seen) would be measured as a hitch of the game (R101) */
 
 /* With --present interp the in-between picture is drawn one host frame ahead
  * on a worker thread (planned for the clock a frame on), while the main thread
@@ -1169,7 +1316,9 @@ static int copy_ahead_main(void *u)
         if (g_ca.quit) break;
         const uint64_t t0 = SDL_GetTicksNS();
         remaster_live_ignore_palette_override(1);   /* the worker may be composing with its frame's palette override (as the early copy) */
+        const stall_mark sm = stall_begin();
         drawlive_prepare_rerun(&g_live, &g_ca.plan);
+        stall_end(&sm, "render copy");
         remaster_live_ignore_palette_override(0);
         g_ca.ms = (double)(SDL_GetTicksNS() - t0) / 1e6;
         SDL_SignalSemaphore(g_ca.done);
@@ -1254,6 +1403,13 @@ static void copy_ahead2_start(const present_frame *fresh, int timed)
     g_ca2.count++;
     SDL_SignalSemaphore(s->go);
 }
+/* May the copy of the next picture start here? Not during a replay's seek, except at its end: with two copies in flight (High refresh), both threads and all
+ * three record lists make their first copies, which are slow, over the last steps of the seek (a fifth of a second of the game each) and not in the first pictures after it. */
+static int copy_ahead_seek_ok(uint64_t seek_target)
+{
+    const uint64_t left = g_ca2.on ? H.m.ips * 8 / 5 : 2000000ull;
+    return !seek_target || H.m.cpu.icount + left >= seek_target;
+}
 static void copy_ahead_start(const present_frame *fresh, int timed)
 {
     if (g_ca2.on) { copy_ahead2_start(fresh, timed); return; }
@@ -1321,6 +1477,7 @@ static int present_worker_main(void *u)
     /* Diagnostic CPU elapsed times; GPU execution overlaps these stages. */
     const char *timing_path = getenv("F117_WORKER_TIMING");
     FILE *timing = timing_path && *timing_path ? fopen(timing_path, "w") : NULL;
+    if (timing) setvbuf(timing, NULL, _IOFBF, TIMING_BUF);
     unsigned long long timing_frame = 0;
     if (timing_path && *timing_path && !timing)
         fprintf(stderr, "[worker-timing] cannot open %s\n", timing_path);
@@ -1433,7 +1590,9 @@ static int copy_ahead2_main(void *u)
         const uint64_t t0 = SDL_GetTicksNS();
         g_coll = g_rlive_copies[s->buf];
         remaster_live_ignore_palette_override(1);
+        const stall_mark sm = stall_begin();
         drawlive_prepare_rerun_to(&g_live, &s->plan, &g_ca2.rlist[s->buf]);
+        stall_end(&sm, s->id ? "render copy 1" : "render copy 0");
         remaster_live_ignore_palette_override(0);
         g_coll = NULL;
         s->ms = (double)(SDL_GetTicksNS() - t0) / 1e6;
@@ -1449,7 +1608,9 @@ static int par_helper_main(void *u)
     for (;;) {
         SDL_WaitSemaphore(p->go);
         if (p->quit) break;
+        const stall_mark sm = stall_begin();
         p->fn(p->arg, p->part);
+        stall_end(&sm, "helper");
         SDL_SignalSemaphore(p->done);
     }
     return 0;
@@ -1540,6 +1701,9 @@ static void on_speaker(void *u, uint64_t icount)
     }
 }
 
+static bgwrite g_bgw;                  /* the input recording, the health lines and the few mid-flight messages go to disk on a thread of their own */
+static void note_bg(const char *text) { bgwrite_line(&g_bgw, stderr, text); }
+
 /* Replay timing records only arrival times. Never log key or pointer values. */
 static FILE *input_times;
 static Uint64 input_origin;
@@ -1549,8 +1713,8 @@ static void on_input(void *u, const machine_input *in)
     if (input_times) fprintf(input_times, "%llu,%llu\n", SDL_GetTicksNS() - input_origin, H.m.cpu.icount);
     (void)u;
     if (H.record) {
-        inputlog_write(H.record, in);
-        fflush(H.record);          /* a session killed mid-flight keeps its log */
+        char line[160];            /* written and flushed at once, on the writer's thread: a session killed mid-flight keeps its log, and a slow disk does not hold up the picture */
+        if (inputlog_format(line, sizeof line, in) > 0) bgwrite_line(&g_bgw, H.record, line);
     }
 }
 
@@ -1645,6 +1809,25 @@ static void midi_output(void *u, const uint8_t *msg, size_t len)
 #endif
 }
 
+/* A Roland on the Windows MIDI port is outside our mix: only its expression can follow the slider, and only downwards. */
+static int midi_level(int kind)
+{
+    const int v = g_source_volume[SP_ROLAND];
+    return H.roland_munt || v >= 100 ? g_levels[kind] : g_levels[kind] * v / 100;
+}
+
+static void apply_volumes(void)
+{
+    const int *v = g_source_volume;
+    /* With another sound board playing beside it the PC speaker only speaks; alone it keeps its DOSBox level. */
+    const int speaker = v[SP_SPEAKER] * (g_driver == 'R' ? 2 : 1);
+    audio_set_levels(H.audio, g_levels);
+    audio_set_levels(g_side_audio, g_levels);
+    audio_set_source_gains(H.audio, v[SP_ADLIB], v[SP_ROLAND] * 2, speaker);
+    audio_set_source_gains(g_side_audio, v[SP_ADLIB], 100, 100);
+    macsound_set_gain(g_mac, v[SP_MAC] * 45 / 100);
+}
+
 static void midi_part(void *u, const uint8_t *msg, size_t len)
 {
     int music = 0;
@@ -1656,7 +1839,7 @@ static void midi_part(void *u, const uint8_t *msg, size_t len)
             music = tune >= 0x1b8 && tune <= 0x12b2;
         }
     }
-    midi_levels_send(&H.parts, msg, len, music, g_levels[SP_MUSIC], g_levels[SP_SOUND], midi_output, u);
+    midi_levels_send(&H.parts, msg, len, music, midi_level(SP_MUSIC), midi_level(SP_SOUND), midi_output, u);
 }
 
 static void on_midi(void *u, uint64_t icount, uint8_t b)
@@ -2310,9 +2493,9 @@ static void window_to_guest(SDL_Renderer *ren, int aspect, float wx, float wy, i
     SDL_RenderCoordinatesFromWindow(ren, wx, wy, &rx, &ry);
     SDL_FRect r = output_rect(ren, aspect);
     if (g_wide_shown && g_ww > 0 && g_wh > 0) {          /* the wide Remastered view: the game's picture sits in the middle at its own size */
-        int ow = 0, oh = 0;
-        SDL_GetRenderOutputSize(ren, &ow, &oh);
-        const float n = (float)g_wh / 200.0f, tx = ow > 0 ? rx / (float)ow * (float)g_ww : 0.0f, ty = oh > 0 ? ry / (float)oh * 200.0f : 0.0f;
+        SDL_Rect b;
+        wide_rect(&b);
+        const float n = (float)g_scale, tx = b.w > 0 ? (rx - (float)b.x) / (float)b.w * (float)g_ww : 0.0f, ty = b.h > 0 ? (ry - (float)b.y) / (float)b.h * 200.0f : 0.0f;
         float gxf = (tx - (float)(g_ww - 320 * (int)n) / 2.0f) / n;
         *gx = gxf < 0 ? 0 : gxf > 319.0f ? 319 : (int)gxf;
         *gy = ty < 0 ? 0 : ty > 199.0f ? 199 : (int)ty;
@@ -2332,12 +2515,12 @@ static void guest_to_window(SDL_Renderer *ren, int aspect, int gx, int gy, float
 {
     float rx, ry;
     if (g_wide_shown && g_ww > 0 && g_wh > 0) {
-        int ow = 0, oh = 0;
-        SDL_GetRenderOutputSize(ren, &ow, &oh);
-        const float n = (float)g_wh / 200.0f;
+        SDL_Rect b;
+        wide_rect(&b);
+        const float n = (float)g_scale;
         const float tx = (float)(g_ww - 320 * (int)n) / 2.0f + ((float)gx + 0.5f) * n;
-        rx = tx / (float)g_ww * (float)ow;
-        ry = ((float)gy + 0.5f) / 200.0f * (float)oh;
+        rx = (float)b.x + tx / (float)g_ww * (float)b.w;
+        ry = (float)b.y + ((float)gy + 0.5f) / 200.0f * (float)b.h;
     } else {
         const SDL_FRect r = output_rect(ren, aspect);
         rx = r.x + ((float)gx + 0.5f) / 320.0f * r.w;
@@ -2523,6 +2706,7 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
         static char last;
         const char c = (char)SDL_toupper((unsigned char)name[0]);
         g_driver = c;
+        apply_volumes();                            /* the speaker's level depends on the driver */
         if (c != last) {
             last = c;
             fprintf(stderr, "[sound] the game loaded %s (%s); AdLib effects beside it %s, Mac recordings %s\n", name,
@@ -2531,6 +2715,7 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
     }
     if (kind != MODLOAD_OVERLAY) {
         m->exec_hook_n = 0;
+        g_hk_door = g_hk_empty = g_hk_pause = g_hk_engine = g_hk_stamp = ~0u;   /* a new program: every watch is placed again */
         g_speed_hook = ~0u;
         g_rlive_base = ~0u;
         g_marker_hook = ~0u;
@@ -2539,7 +2724,7 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
         g_setup_hide = 0;
         g_setup_running = !SDL_strcasecmp(name, "SETUP.EXE");
         g_setup_yn = 0;
-        g_vgame_start_hold = g_hook_flight;
+        g_vgame_start_hold = g_hook_flight; g_start_copies = 0;
         g_vgame_start_icount = m->cpu.icount;
         if (g_mac || g_side || g_subtitles) {                                  /* each program's sound stub: a far jump slot the driver patches */
             static const struct { const char *name; uint16_t seg, ip; } slot[] = {
@@ -2552,6 +2737,12 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
                     m->exec_hook[0].ip = slot[k].ip;
                     m->exec_hook_n = 1;
                 }
+        }
+        g_hk_stamp = ~0u;
+        if (g_mac && !SDL_strcasecmp(name, "START.EXE") && m->exec_hook_n < EXEC_HOOKS_LIVE_MAX) {   /* the Mac-only moment of the front end */
+            g_hk_stamp = m->exec_hook_n++;
+            m->exec_hook[g_hk_stamp].cs = load_seg;
+            m->exec_hook[g_hk_stamp].ip = 0x28CE;
         }
         if (!SDL_strcasecmp(name, "VGAME.EXE")) {
             if (g_remaster && !g_rlive) {
@@ -2580,6 +2771,16 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
                     for (int k = 0; k < 3; k++) if (g_rlive_copies[k]) remaster_live_set_deferred(g_rlive_copies[k], 1);
             }
             if (g_rlive_copy) rerun_set_collector(&coll);
+            g_hk_door = g_hk_empty = g_hk_pause = g_hk_engine = ~0u; g_pause_open = 0; g_door_done = 0;
+            if (g_mac) {                                    /* the Mac-only moments (g_mac_only, read at each one): watched, never taken */
+                static const uint16_t ip[4] = { 0x1BCE, 0x462E, 0x3A4E, 0xD41F };
+                unsigned *const slot[4] = { &g_hk_door, &g_hk_empty, &g_hk_pause, &g_hk_engine };
+                for (int k = 0; k < 4 && m->exec_hook_n < EXEC_HOOKS_LIVE_MAX; k++) {
+                    *slot[k] = m->exec_hook_n++;
+                    m->exec_hook[*slot[k]].cs = load_seg;
+                    m->exec_hook[*slot[k]].ip = ip[k];
+                }
+            }
         }
     }
     if (kind != MODLOAD_OVERLAY && g_setup_sound && !SDL_strcasecmp(name, "SETUP.EXE")) {
@@ -2821,6 +3022,7 @@ static LONG WINAPI crash_trace_filter(EXCEPTION_POINTERS *ep)
         fprintf(stderr, "\n");
     }
     fflush(stderr);
+    bgwrite_drain(&g_bgw, 500);                        /* the last inputs before the crash reach the recording */
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -3228,6 +3430,12 @@ int main(int argc, char **argv)
             else { fprintf(stderr, "--subtitle-position takes bottom or top\n"); return 2; }
             i++;
         }
+        else if ((!strcmp(a, "--mac-only-sounds") || !strcmp(a, "--mac-engine")) && v) {
+            const int on = !strcmp(v, "yes") ? 1 : !strcmp(v, "no") ? 0 : -1;
+            if (on < 0) { fprintf(stderr, "%s takes yes or no\n", a); return 2; }
+            if (a[6] == 'o') g_mac_only = on; else g_mac_engine = on;
+            i++;
+        }
         else if (!strcmp(a, "--screenshot-note") && v) {
             if (!strcmp(v, "yes")) g_shot_note_on = 1;
             else if (!strcmp(v, "no")) g_shot_note_on = 0;
@@ -3310,12 +3518,28 @@ int main(int argc, char **argv)
             else { fprintf(stderr, "--opl requires dbopl or nuked\n"); return 2; }
             i++;
         }
+        else if (!strcmp(a, "--master-volume") && v) {
+            if (!*v || strspn(v, "0123456789") != strlen(v) || strtol(v, NULL, 10) > 100) {
+                fprintf(stderr, "%s takes an integer from 0 to 100\n", a);
+                return 2;
+            }
+            g_master_volume = atoi(v);
+            i++;
+        }
         else if ((!strcmp(a, "--music-volume") || !strcmp(a, "--speech-volume") || !strcmp(a, "--effects-volume")) && v) {
             if (!*v || strspn(v, "0123456789") != strlen(v) || strtol(v, NULL, 10) > 100) {
                 fprintf(stderr, "%s takes an integer from 0 to 100\n", a);
                 return 2;
             }
             for (int k = 0; k < SP_KINDS; ++k) if (!strcmp(a + 2, volume_keys[k])) g_levels[k] = atoi(v);
+            i++;
+        }
+        else if ((!strcmp(a, "--mac-volume") || !strcmp(a, "--roland-volume") || !strcmp(a, "--adlib-volume") || !strcmp(a, "--speaker-volume")) && v) {
+            if (!*v || strspn(v, "0123456789") != strlen(v) || strtol(v, NULL, 10) > 200) {
+                fprintf(stderr, "%s takes an integer from 0 to 200\n", a);
+                return 2;
+            }
+            for (int k = SP_MAC; k <= SP_SPEAKER; ++k) if (!strcmp(a + 2, source_keys[k])) g_source_volume[k] = atoi(v);
             i++;
         }
         else if (!strcmp(a, "--adlib-speech") && v) {
@@ -3383,6 +3607,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--present-log") && v) {
             g_present_log = fopen(v, "w");
             if (!g_present_log) { fprintf(stderr, "cannot write %s\n", v); return 2; }
+            setvbuf(g_present_log, NULL, _IOFBF, TIMING_BUF);
             fprintf(g_present_log, "host_ns icount older newer t replayed cost_ns\n");
             i++;
         }
@@ -3416,6 +3641,7 @@ int main(int argc, char **argv)
             if (strcmp(v, "exact") && strcmp(v, "fast")) { fprintf(stderr, "--pick-order takes exact or fast\n"); return 2; }
             rerun_set_pick_order(!strcmp(v, "fast")); g_pick_choice = v; i++;
         }
+        else if (!strcmp(a, "--remaster-resolution") && v) i++;       /* retired 16 Dec 2026 (the scene is always at the display's own size): settings files that still have it keep working */
         else if (!strcmp(a, "--remaster-view") && v) {                 /* Remastered: wide (fills a wide window) or 4:3 (the original's framing) */
             if (strcmp(v, "wide") && strcmp(v, "4:3")) { fprintf(stderr, "--remaster-view takes wide or 4:3\n"); return 2; }
             g_view_choice = v; i++;
@@ -3487,7 +3713,9 @@ int main(int argc, char **argv)
                 "             [--scale N] [--fullscreen] [--no-aspect] [--midi N] [--log FILE]\n"
                 "             [--record FILE | --no-record] [--replay FILE] [--time-us N]\n"
                 "             [--sim-hz 8|15] (D1REAL cadence; default 15 at 60000000 ips; replay restores recorded choice)\n"
-                "             [--music-volume 0..100] [--effects-volume 0..100] [--speech-volume 0..100]\n"
+                "             [--master-volume 0..100] [--music-volume 0..100] [--effects-volume 0..100] [--speech-volume 0..100]\n"
+                "             [--mac-volume 0..200] [--roland-volume 0..200] [--adlib-volume 0..200] [--speaker-volume 0..200]\n"
+                "             [--mac-only-sounds yes|no] [--mac-engine yes|no]\n"
                 "             [--exit-after CLOCKS] [--opl dbopl|nuked] [--speaker realsound|pwm] [--adlib-speech dac|opl]\n"
                 "             [--audio-queue-log FILE]\n"
                 "             [--presentation original|enhanced|remastered] [--fixes original|recommended|custom] [--sound ask|adlib|roland|speaker] [--watch latest|SESSION] [--seek SECONDS]\n"
@@ -3713,7 +3941,10 @@ int main(int argc, char **argv)
 
     SDL_AudioSpec spec = { SDL_AUDIO_S16, 2, AUDIO_RATE };
     SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, NULL, NULL);
-    if (stream) SDL_ResumeAudioStreamDevice(stream);
+    if (stream) {
+        SDL_SetAudioStreamGain(stream, (float)g_master_volume / 100.0f);
+        SDL_ResumeAudioStreamDevice(stream);
+    }
     {   /* the log: the sound device, for reports (issue #4) */
         SDL_AudioSpec dev = { 0 }; int dev_frames = 0;
         const SDL_AudioDeviceID id = stream ? SDL_GetAudioStreamDevice(stream) : 0;
@@ -3751,7 +3982,6 @@ int main(int argc, char **argv)
     }
     H.audio = audio_create_backend(ips, opl_backend);
     if (H.audio) audio_set_speaker_model(H.audio, speaker_model);
-    audio_set_levels(H.audio, g_levels);
     audio_set_speech_dac(H.audio, speech_dac);
     if (replay) {   /* the AdLib sidecar changes the machine's timeline: a replay has what the recorded flight had (R28, 7 November) */
         int logged;
@@ -3769,7 +3999,6 @@ int main(int argc, char **argv)
         if (df) { fseek(df, 0, SEEK_END); dlen = ftell(df); rewind(df); dfile = dlen > 0 ? malloc((size_t)dlen) : NULL;
                   if (dfile && fread(dfile, 1, (size_t)dlen, df) != (size_t)dlen) { free(dfile); dfile = NULL; } fclose(df); }
         g_side_audio = audio_create_backend(ips, opl_backend);
-        audio_set_levels(g_side_audio, g_levels);
         audio_set_speech_dac(g_side_audio, speech_dac);
         if (dfile && g_side_audio) g_side = sidecar_new_adlib(dfile, (size_t)dlen, side_opl, NULL);
         free(dfile);
@@ -3782,8 +4011,9 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s\n", error);
             audio_destroy(H.audio); SDL_Quit(); return 1;
         }
-        H.roland_out = 1;
+        H.roland_out = H.roland_munt = 1;
     }
+    apply_volumes();
 
 #ifdef _WIN32
     if (midi_dev != -2) {
@@ -4007,7 +4237,8 @@ int main(int argc, char **argv)
             if (g_s2.scene) s2_warmup();
             const char *collect_env = getenv("F117_COLLECT_THREAD");
             if (g_pwx.thread && (collect_env ? atoi(collect_env) != 0 : 1) && g_replay == 2) {   /* the replay of each closed frame on a helper thread, on by default since 10 Dec (R101: it took 4.4 ms off every fourth pass of the main thread; F117_COLLECT_THREAD=0 turns it off); sync (a fixed cadence) keeps the results independent of timing */
-                const int sync = getenv("F117_REPLAY_FIXED_CADENCE") != NULL ||
+                const char *sync_env = getenv("F117_COLLECT_SYNC");      /* diagnostic: 0 times a fixed-rate replay with the helper running free, as in play (its pictures then depend on timing) */
+                const int sync = sync_env ? atoi(sync_env) != 0 : getenv("F117_REPLAY_FIXED_CADENCE") != NULL ||
                                  getenv("F117_REPLAY_FIXED_HZ") != NULL;
                 if (drawlive_collector_start(&g_live, &g_feed, sync, &g_collector_ops)) fprintf(stderr, "[collector] on%s: closed frames are replayed on a helper thread\n", sync ? " (synchronised)" : "");
             }
@@ -4097,6 +4328,7 @@ int main(int argc, char **argv)
     if (player && fixed_hz) g_frame_ips = replay_frame_clocks;
     const char *frame_path = getenv("F117_FRAME_TIMING");
     FILE *frames = frame_path ? fopen(frame_path, "w") : NULL;
+    if (frames) setvbuf(frames, NULL, _IOFBF, TIMING_BUF);
     if (frame_path && (!frames || !g_present_log)) {
         fprintf(stderr, "Frame timing needs --present-log and a writable F117_FRAME_TIMING path\n");
         return 2;
@@ -4127,6 +4359,15 @@ int main(int argc, char **argv)
     int running = 1, paused = 0, menu_paused = 0, diag_frame = 0, ref_open = 0, ref_page = 0, ref_cursor = -1, ref_wait = 0, ref_paused = 0, ref_frame = 0, sk_frame = 0;
     int mouse_buttons = 0;
 
+#ifdef _WIN32
+    {   /* F117_PROCESS_PRIORITY (trial, the stalls of R107's full-screen run): 1 above-normal priority, 2 no power throttling, 3 both */
+        const char *e = getenv("F117_PROCESS_PRIORITY"); const int v = e ? atoi(e) : 0;
+        if (v & 1) SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+        if (v & 2) { PROCESS_POWER_THROTTLING_STATE t = { PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED, 0 }; SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &t, sizeof t); }
+    }
+#endif
+    { const char *e = getenv("F117_STALL_DIAG"); if (e && atof(e) > 0) { work_meter_init(); g_stall_ms = atof(e); } }
+    if (bgwrite_start(&g_bgw)) { rerun_note_to = note_bg; mt32_note_to = note_bg; }
     while (running) {
         g_iter_ns = SDL_GetTicksNS(); g_iter_cyc = thread_cycles();
         { static int fg_tries; if (fg_tries < 60 && !window_is_foreground(win)) { fg_tries++; window_take_foreground(win); } else fg_tries = 60; }
@@ -4376,11 +4617,16 @@ int main(int argc, char **argv)
                             settings_mark_saved(&g_set, volume_keys[cat], b);
                             settings_set_live(&g_set, volume_keys[cat], g_levels[cat]);
                         }
+                        for (int k = SP_MAC; k <= SP_SPEAKER; ++k) {
+                            snprintf(b, sizeof b, "%d", g_source_volume[k]);
+                            settings_mark_saved(&g_set, source_keys[k], b);
+                            settings_set_live(&g_set, source_keys[k], g_source_volume[k]);
+                        }
                         settings_mark_saved(&g_set, "presentation", g_remaster ? "remastered" : g_replay == 2 ? "enhanced" : "original");
                         settings_mark_saved(&g_set,"fixes",fix_choice);
                         if (g_replay == 2 || g_remaster) {
                             snprintf(b, sizeof b, "%d", g_scale);
-                            settings_mark_saved(&g_set, "present-scale", g_scale > 0 ? b : "auto");
+                            settings_mark_saved(&g_set, "present-scale", g_scale > 0 && !g_fit_scale ? b : "auto");   /* auto running at 9 is still auto */
                         }
                         if (g_setup_sound) settings_mark_saved(&g_set, "sound", g_setup_sound == '1' ? "speaker" : g_setup_sound == '2' ? "adlib" : "roland");
                         g_set.preserve_sound=g_setup_sound!=0;
@@ -4423,6 +4669,10 @@ int main(int argc, char **argv)
                         settings_mark_saved(&g_set, "subtitle-position", g_sub_top ? "top" : "bottom");
                         settings_set_live(&g_set, "subtitle-position", g_sub_top);
                         settings_mark_saved(&g_set, "screenshot-note", g_shot_note_on ? "yes" : "no");
+                        settings_mark_saved(&g_set, "mac-only-sounds", g_mac_only ? "yes" : "no");
+                        settings_set_live(&g_set, "mac-only-sounds", g_mac_only);
+                        settings_mark_saved(&g_set, "mac-engine", g_mac_engine ? "yes" : "no");
+                        settings_set_live(&g_set, "mac-engine", g_mac_engine);
                         settings_set_live(&g_set, "screenshot-note", g_shot_note_on);
                         settings_mark_saved(&g_set, "high-refresh", g_refresh_opt == REFRESH_ON ? "on" : g_refresh_opt == REFRESH_AUTO ? "auto" : "off");
                         settings_mark_saved(&g_set, "vsync", g_vsync_opt ? "yes" : "no");
@@ -4539,12 +4789,18 @@ int main(int argc, char **argv)
                             g_set.changed_live = 0;
                             int count;
                             const setting_def *defs = settings_defs(&count);
-                            for (int j = 0; j < count; ++j)
+                            for (int j = 0; j < count; ++j) {
+                                if (!strcmp(defs[j].key, "master-volume")) {
+                                    g_master_volume = g_set.value[j];
+                                    if (stream) SDL_SetAudioStreamGain(stream, (float)g_master_volume / 100.0f);
+                                }
                                 for (int cat = 0; cat < SP_KINDS; ++cat)
                                     if (!strcmp(defs[j].key, volume_keys[cat])) g_levels[cat] = g_set.value[j];
-                            midi_levels_update(&H.parts, g_levels[SP_MUSIC], g_levels[SP_SOUND], midi_output, NULL);
-                            audio_set_levels(H.audio, g_levels);
-                            audio_set_levels(g_side_audio, g_levels);
+                                for (int k = SP_MAC; k <= SP_SPEAKER; ++k)
+                                    if (!strcmp(defs[j].key, source_keys[k])) g_source_volume[k] = g_set.value[j];
+                            }
+                            midi_levels_update(&H.parts, midi_level(SP_MUSIC), midi_level(SP_SOUND), midi_output, NULL);
+                            apply_volumes();
                             copy_ahead_drain();   /* (a live setting can change what the copy reads) */
                             int n; const setting_def *d = settings_defs(&n);
                             for (int i = 0; i < n; i++) {
@@ -4581,6 +4837,11 @@ int main(int argc, char **argv)
                                 if (!strcmp(d[i].key, "subtitle-size")) g_sub_normal = !strcmp(settings_value(&g_set, i), "normal");
                                 if (!strcmp(d[i].key, "subtitle-position")) g_sub_top = !strcmp(settings_value(&g_set, i), "top");
                                 if (!strcmp(d[i].key, "screenshot-note")) g_shot_note_on = !strcmp(settings_value(&g_set, i), "yes");
+                                if (!strcmp(d[i].key, "mac-only-sounds")) g_mac_only = !strcmp(settings_value(&g_set, i), "yes");
+                                if (!strcmp(d[i].key, "mac-engine")) {
+                                    g_mac_engine = !strcmp(settings_value(&g_set, i), "yes");
+                                    if (!g_mac_engine && g_mac) macsound_stop_resource(g_mac, 500);   /* the DOS engine comes back at its next start (24) */
+                                }
                                 if (!strcmp(d[i].key, "low-latency")) {
                                     g_low_latency_opt = !strcmp(settings_value(&g_set, i), "yes");
                                     const char *ov = getenv("F117_OVERLAP_COPY");
@@ -4794,6 +5055,7 @@ int main(int argc, char **argv)
                 if (exit_after && target > exit_after) target = exit_after;
             }
             const uint64_t lt_run0 = SDL_GetTicksNS();
+            const stall_mark stall_game = stall_begin();
             static int run_cap_ms = -1;
             if (run_cap_ms < 0) { const char *e = getenv("F117_RUN_SLICE_CAP_MS"); run_cap_ms = e ? atoi(e) : 8; }
             unsigned run_slices = 0;
@@ -4855,6 +5117,7 @@ int main(int argc, char **argv)
                     break;
             }
             g_iter_run_ns = SDL_GetTicksNS() - lt_run0;
+            if (!seek_target) stall_end(&stall_game, "the game's step");
             g_lt_run += g_iter_run_ns;
             if (frames) game_ns += g_iter_run_ns;
             if (g_loop_timing) g_sf_t[0] = SDL_GetTicksNS();
@@ -5092,7 +5355,7 @@ int main(int argc, char **argv)
                 drawlive_plan eplan;
                 g_ca.used = 0;
                 g_ca2.used = 0;
-                if (g_ca2.on && g_pw.busy && !seek_target && g_ca2.count == 1) copy_ahead2_start(&fresh, frames != NULL);
+                if (g_ca2.on && g_pw.busy && copy_ahead_seek_ok(seek_target) && g_ca2.count == 1) copy_ahead2_start(&fresh, frames != NULL);
                 if (g_ca2.on && g_ca2.count > 0) {
                     ca2_slot *s = &g_ca2.slot[g_ca2.head];
                     const uint64_t cw0 = SDL_GetTicksNS();
@@ -5194,6 +5457,7 @@ int main(int argc, char **argv)
                     shown_copy = g_pw.copy_ns;
                     if (got) {
                         flight_copy = g_live.shown_copy;
+                        if (g_vgame_start_hold && flight_copy) g_start_copies++;
                         memcpy(H.frame.vram, g_pw.frame.vram, sizeof H.frame.vram);
                         memcpy(H.frame.dac, g_pw.frame.dac, sizeof H.frame.dac);
                         H.frame.text = g_pw.frame.text;
@@ -5221,7 +5485,7 @@ int main(int argc, char **argv)
                             /* the same composite again here, from the same inputs (the copy's frame, the frame's palette, the width): every output byte must agree */
                             static uint8_t *kb, *km; static uint32_t *kr, *kw; static size_t kcap, kwcap;
                             static unsigned same, differ;
-                            const size_t size = (size_t)320 * g_scale * 200 * g_scale, wsize = g_wide_filled ? (size_t)g_ww * g_wh : 0;
+                            const size_t size = (size_t)320 * g_scale * 200 * g_scale, wsize = g_wide_filled ? (size_t)g_rw * g_wh : 0;
                             if (kcap < size) { free(kb); free(km); free(kr); kb = (uint8_t *)malloc(size); km = (uint8_t *)malloc(size); kr = (uint32_t *)malloc(size * 4); kcap = kb && km && kr ? size : 0; }
                             if (kwcap < wsize) { free(kw); kw = (uint32_t *)malloc(wsize * 4); kwcap = kw ? wsize : 0; }
                             if (kcap >= size && kwcap >= wsize) {
@@ -5555,7 +5819,7 @@ int main(int argc, char **argv)
                                     g_rlive_copy != NULL, g_live.defer_release, wide_width(), g_pw.ww);
                         }
                     }
-                    if (!g_pwx.overlap_copy && !seek_target) copy_ahead_start(&fresh, frames != NULL);
+                    if (!g_pwx.overlap_copy && copy_ahead_seek_ok(seek_target)) copy_ahead_start(&fresh, frames != NULL);
                 }
             } else {
                 if (H.m.ips && !H.frame.text) drawfeed_flush_stale(&g_feed, H.m.cpu.icount, H.m.ips / 8);
@@ -5604,10 +5868,11 @@ int main(int argc, char **argv)
             /* Extra scenery belongs to the render copy. The live scene can make
              * a valid wide picture before the first copy is available. */
             const int hold_ready = !want_start_hold || (vgame_start_ready(older, newer, t_shown) &&
-                                                        (flight_copy || draw_distance_units(g_draw_choice) == 0));
+                                                        ((flight_copy && (!g_ca2.on || g_start_copies >= START_COPIES_WARM)) ||
+                                                         draw_distance_units(g_draw_choice) == 0));
             if (wide_ready && hold_ready) {
                 g_vgame_start_hold = 0;
-                show = g_wshow ? g_wshow : g_wtex; w = g_ww; h = g_wh; wide = 1;
+                show = g_wshow ? g_wshow : g_wtex; w = g_rw; h = g_wh; wide = 1;
             } else if (want_start_hold && g_vgame_start_hold && (!hold_ready || wide_width() > 0)) {
                 w = g_hold_w; h = g_hold_h; show = tex;
             } else {
@@ -5781,7 +6046,7 @@ int main(int argc, char **argv)
         g_wide_shown = wide;
         SDL_FRect dst = output_rect(ren, aspect);
         SDL_FRect dstv = dst;                                   /* the picture; dst stays the 4:3 shape the overlays use */
-        if (wide) { int ow = 0, oh = 0; SDL_GetRenderOutputSize(ren, &ow, &oh); dstv.x = 0; dstv.y = 0; dstv.w = (float)ow; dstv.h = (float)oh; }
+        if (wide) { SDL_Rect b; wide_rect(&b); dstv.x = (float)b.x; dstv.y = (float)b.y; dstv.w = (float)b.w; dstv.h = (float)b.h; }
         if (WIDE_IS(show)) { const int sh = remaster_shake_px(w); if (sh > 0) dstv.x -= (float)sh * dstv.w / (float)w; }   /* F117_REMASTER_SHAKE (opt-in) */
         SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
         SDL_RenderClear(ren);
@@ -5940,7 +6205,7 @@ int main(int argc, char **argv)
             if (discarded_clocks > disc_seen && !seek_target && H.m.ips) runhealth_behind(&g_health, (double)(discarded_clocks - disc_seen) * 1000.0 / (double)H.m.ips);
             disc_seen = discarded_clocks;
             char hl[320];
-            if (runhealth_tick(&g_health, SDL_GetTicksNS(), H.m.cpu.icount, H.m.ips, hl, sizeof hl)) fprintf(stderr, "%s\n", hl);
+            if (runhealth_tick(&g_health, SDL_GetTicksNS(), H.m.cpu.icount, H.m.ips, hl, sizeof hl - 1)) { strcat(hl, "\n"); bgwrite_line(&g_bgw, stderr, hl); }
         }
         if (g_loop_timing) {                                  /* F117_LOOP_TIMING: where the loop's wall time goes, every 2 s */
             const uint64_t now = SDL_GetTicksNS();
@@ -6093,6 +6358,7 @@ int main(int argc, char **argv)
             SDL_WaitThread(g_par[k].thread, NULL);
         }
     }
+    bgwrite_stop(&g_bgw);
     if (H.record) fclose(H.record);
     gpu_compose_finish_profile(g_gpu);
     if (input_times) { fclose(input_times); input_times = NULL; }

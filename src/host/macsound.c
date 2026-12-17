@@ -9,7 +9,7 @@
 #define VOICES 8
 
 typedef struct { int16_t *pcm; size_t frames; } clip;    /* mono, at the mixer's rate */
-typedef struct { const clip *c; size_t pos; int res; sp_kind kind; } voice;
+typedef struct { const clip *c; size_t pos; int res; sp_kind kind; int loop; int then; } voice;   /* then: a recording that follows, repeated (the engine's 311, then 500) */
 #define SPEECH_FIRST 1000                             /* the Mac's nine words are resources 1000 to 1008 */
 
 struct macsound {
@@ -17,6 +17,7 @@ struct macsound {
     clip word[9];                                   /* the nine words of the radio calls */
     clip phrase[VOICES];                            /* a radio call as one recording, per voice */
     voice voice[VOICES];
+    int gain;                                       /* percent, every recording */
 };
 
 static unsigned rd16(const uint8_t *p) { return p[0] | p[1] << 8; }
@@ -78,6 +79,7 @@ macsound *macsound_load(const char *dir, int rate)
 {
     macsound *s = (macsound *)calloc(1, sizeof *s);
     if (!s) return NULL;
+    s->gain = 100;
     int found = 0;
     for (int r = 1; r < MAX_RES; r++) {
         char path[1024];
@@ -105,17 +107,20 @@ void macsound_free(macsound *s)
 int macsound_resource(int id)
 {
     switch (id) {
+    /* The owner's rule (16 Dec 2026, after hearing every clip): the Mac recording of the same sound or tune. Where the Mac plays another
+     * recording at the same moment (docs/sound-code-proof.md), the tune wins: 38 is 200, its title music, though the Mac's rescue and TASS
+     * pages play 322 again; the player's aircraft being hit (4) stays 304, though the Mac's red flash plays 325. */
     case 36: return 322;
     case 37: return 321;
     case 38: return 200;
-    /* Found by the Mac program's own calls (31 October 2026, docs/sound-board.md): the weapons page's box choice (29) and placed
-     * weapon (30) are the Mac's 323 and 325 at the same moments; the flight program's bay-door key asks for 31, which main.c passes
-     * here as 331 (START's 31 is the launch animation). The DOS intro music (3, PLAYER after the logo) has no Mac recording: the
-     * owner tried all three long ones (200, 321, 322) and none is that song (1 Nov 2026), so the DOS driver plays it. */
+    case 32: return 307;            /* weapon release refused: VGAME 76A5-76E2 is the Mac's CODE13:05398-053F6, which asks for 307 */
+    /* The weapons page's box choice (29) and placed weapon (30) are the Mac's 323 and 325 at the same moments, the flight program's
+     * bay-door key (31) its 323. START asks for 31 again for its launch animation, 2.4 s of it: 323 there too (the Mac has only its title
+     * music over that movie). The DOS intro music (3) has no Mac recording: the Mac plays 200 over its own opening, another tune. */
     case 3: return 0;
     case 29: return 323;
     case 30: return 325;
-    case 331: return 323;
+    case 31: return 323;
     default: break;
     }
     return id >= 4 && id <= 20 ? 300 + id : 0;
@@ -177,7 +182,7 @@ int macsound_play_tick(macsound *s, int id, unsigned tick)
         free(s->phrase[slot].pcm);                      /* this voice's last call is over or being replaced */
         s->phrase[slot].pcm = pcm; s->phrase[slot].frames = total;
         s->voice[slot].kind = SP_SPEECH;
-        s->voice[slot].c = &s->phrase[slot]; s->voice[slot].pos = 0; s->voice[slot].res = SPEECH_FIRST + id;
+        s->voice[slot].c = &s->phrase[slot]; s->voice[slot].pos = 0; s->voice[slot].res = SPEECH_FIRST + id; s->voice[slot].loop = 0; s->voice[slot].then = 0;
         return 1;
     }
     const int r = macsound_resource(id);
@@ -189,13 +194,49 @@ int macsound_play_tick(macsound *s, int id, unsigned tick)
     v->pos = 0;
     v->res = r;
     v->kind = id == 3 || (id >= 36 && id <= 39) ? SP_MUSIC : SP_SOUND;
+    v->loop = id == 36;             /* the Mac asks for the awards music with 2 (CODE07:02CBE): its player repeats that until the stop */
+    v->then = 0;
     return 1;
+}
+
+int macsound_has_resource(const macsound *s, int res)
+{
+    return s && res > 0 && res < MAX_RES && s->clip[res].pcm;
+}
+
+int macsound_play_resource(macsound *s, int res, int loop, int then)
+{
+    if (!macsound_has_resource(s, res)) return 0;
+    if (then && !macsound_has_resource(s, then)) then = 0;
+    voice *v = NULL;
+    for (int i = 0; i < VOICES && !v; i++) if (s->voice[i].c && s->voice[i].res == res) v = &s->voice[i];   /* restart */
+    for (int i = 0; i < VOICES && !v; i++) if (!s->voice[i].c) v = &s->voice[i];
+    if (!v) v = &s->voice[0];
+    v->c = &s->clip[res]; v->pos = 0; v->res = res; v->kind = SP_SOUND; v->loop = loop; v->then = then;
+    return 1;
+}
+
+int macsound_resource_playing(const macsound *s, int res)
+{
+    if (!s) return 0;
+    for (int i = 0; i < VOICES; i++)
+        if (s->voice[i].c && (s->voice[i].res == res || s->voice[i].then == res)) return 1;
+    return 0;
+}
+
+void macsound_stop_resource(macsound *s, int res)
+{
+    if (!s) return;
+    for (int i = 0; i < VOICES; i++)
+        if (s->voice[i].c && (s->voice[i].res == res || s->voice[i].then == res)) memset(&s->voice[i], 0, sizeof s->voice[i]);
 }
 
 void macsound_stop_all(macsound *s)
 {
     if (s) memset(s->voice, 0, sizeof s->voice);
 }
+
+void macsound_set_gain(macsound *s, int percent) { if (s) s->gain = percent < 0 ? 0 : percent > 1000 ? 1000 : percent; }
 
 void macsound_mix(macsound *s, int16_t *out, size_t frames)
 {
@@ -209,16 +250,19 @@ void macsound_mix_levels(macsound *s, int16_t *out, size_t frames, const int lev
     for (int i = 0; i < VOICES; i++) {
         voice *v = &s->voice[i];
         if (!v->c) continue;
-        size_t n = v->c->frames - v->pos;
+        size_t n = v->loop || v->then ? frames : v->c->frames - v->pos;
         if (n > frames) n = frames;
         for (size_t k = 0; k < n; k++) {
-            const int x = v->c->pcm[v->pos + k] * levels[v->kind] / 100;
+            if (v->pos >= v->c->frames && v->then) {   /* the first recording is over: the one that follows, repeated */
+                v->c = &s->clip[v->then]; v->res = v->then; v->then = 0; v->loop = 1; v->pos = 0;
+            }
+            const int x = v->c->pcm[v->pos] * levels[v->kind] / 100 * s->gain / 100;
             for (int ch = 0; ch < 2; ch++) {
                 int sum = out[2 * k + ch] + x;
                 out[2 * k + ch] = (int16_t)(sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum);
             }
+            if (++v->pos >= v->c->frames && v->loop) v->pos = 0;
         }
-        v->pos += n;
-        if (v->pos >= v->c->frames) memset(v, 0, sizeof *v);
+        if (v->pos >= v->c->frames && !v->then) memset(v, 0, sizeof *v);
     }
 }

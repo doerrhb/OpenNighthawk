@@ -5,6 +5,7 @@
 #include "remaster_raster.h"
 #include "decal_faces.h"
 #include "remaster_scene.h"
+#include "remaster_eval.h"
 #include "scene_mesh.h"
 #include "band_state.h"
 #include "diagtag.h"
@@ -67,6 +68,39 @@ static remaster_gpu_begin_fn g_gpu_begin_fn;
 static remaster_gpu_finish_fn g_gpu_finish_fn;
 void remaster_live_set_gpu(remaster_gpu_fn run, remaster_gpu_begin_fn begin, remaster_gpu_finish_fn finish)
 { g_gpu_fn = run; g_gpu_begin_fn = begin; g_gpu_finish_fn = finish; }
+static int g_own_w, g_own_h;
+void remaster_live_set_own_size(int w, int h) { g_own_w = w; g_own_h = h; }
+static uint32_t stretch_mix(uint32_t p, uint32_t q, uint32_t t)        /* t of 256 */
+{
+    const uint32_t rb = ((p & 0xFF00FFu) * (256u - t) + (q & 0xFF00FFu) * t + 0x800080u) >> 8 & 0xFF00FFu;
+    const uint32_t g = ((p >> 8 & 0xFFu) * (256u - t) + (q >> 8 & 0xFFu) * t + 0x80u) >> 8;
+    return 0xFF000000u | rb | g << 8;
+}
+static int stretch_at(int at, int from, int to, uint32_t *t)           /* the first of the two source pixels and the weight of the second */
+{
+    double s = (at + 0.5) * from / to - 0.5;
+    if (s < 0) s = 0;
+    if (s > from - 1) s = from - 1;
+    *t = (uint32_t)((s - (int)s) * 256.0 + 0.5);
+    return (int)s;
+}
+void remaster_stretch(uint32_t *px, int w, int h, int rw, int rh)
+{
+    if (w < 1 || h < 1 || rw < w || rh < h || (rw == w && rh == h)) return;
+    uint32_t *src = (uint32_t *)malloc((size_t)w * h * 4);
+    if (!src) return;
+    memcpy(src, px, (size_t)w * h * 4);
+    for (int y = 0; y < rh; y++) {
+        uint32_t ty; const int r0 = stretch_at(y, h, rh, &ty);
+        const uint32_t *a = src + (size_t)r0 * w, *b = r0 + 1 < h ? a + w : a;
+        uint32_t *o = px + (size_t)y * rw;
+        for (int x = 0; x < rw; x++) {
+            uint32_t tx; const int c0 = stretch_at(x, w, rw, &tx), c1 = c0 + 1 < w ? c0 + 1 : c0;
+            o[x] = stretch_mix(stretch_mix(a[c0], a[c1], tx), stretch_mix(b[c0], b[c1], tx), ty);
+        }
+    }
+    free(src);
+}
 static char g_trace_path[1024]; static int g_trace_extra;      /* the replace section is still to be appended */
 static int gpu_trace_hook(int kind, const remaster_target *t, const remaster_v3 *v, int n, const uint32_t *colors, uint32_t color, double width, int op, unsigned value)
 {
@@ -385,29 +419,7 @@ static int far_light_size(void)
 int remaster_live_far_light_size(void) { return far_light_size(); }
 static double far_width(const remaster_prim *p, int k0, int k1, double width)
 {
-    if (!p->shrink || !far_light_size()) return width;
-    const double z = ((double)p->v[k0].z + (double)p->v[k1].z) * 0.5;
-    const double reach = (double)((8191ll << 14) >> p->shrink);
-    if (z <= reach) return width;
-    const double w = width * reach / z;
-    return w < 1.0 ? 1.0 : w;
-}
-
-static int word_style(unsigned word, unsigned darken, unsigned *idx)
-{
-    const unsigned ah = word >> 8 & 255, al = word & 255;
-    if (ah == 0xFB) return -1;
-    if (ah == 0xFF) {
-        unsigned pixel = al;
-        if (al >= 0xA0) { const unsigned base = al & 0xF0; pixel = al >= darken + base ? al - darken : base; }
-        *idx = pixel;
-        return 0;
-    }
-    if (ah == 0xFE) { *idx = al; return 1; }
-    if (ah == 0xFD) { *idx = al; return 2; }
-    if (ah == 0xFC) { *idx = al; return 3; }
-    *idx = ah;                                       /* a colour pair: the first colour stands for it */
-    return 0;
+    return remaster_far_width(p, k0, k1, width, far_light_size());
 }
 
 /* the game's palette entry as 0xAARRGGBB; the DAC holds six bits a channel */
@@ -714,6 +726,7 @@ typedef struct {
     int have_band, wide, parts, stage;
     const int *origin, *window;
     double n, xoff;
+    double ny;                  /* the target's pixels per game pixel down, when not n (the display's own size: remaster_live_set_own_size); 0: n */
     /* A worker owns its counters; only the caller combines them after all
      * stage barriers. Never update shared floating-point accumulators here. */
     double (*timing)[4];
@@ -736,12 +749,12 @@ static void scene_rows_part(void *arg, int part)
                                  * and the sky and ground bands, which set no owner, would otherwise be recorded under the previous tile's last owner */
             t.y_lo = row;
             t.y_hi = row + j->row_tile < t.h ? row + j->row_tile : t.h;
-            draw_scene_ex(j->m, &t, j->fr, j->band, j->have_band, j->origin, j->window, j->n, j->n, j->xoff, j->wide, j->stage,
+            draw_scene_ex(j->m, &t, j->fr, j->band, j->have_band, j->origin, j->window, j->n, j->ny > 0 ? j->ny : j->n, j->xoff, j->wide, j->stage,
                           j->timing ? j->timing[part] : NULL, j->late_palette_safe);
         }
     } else {
         if (j->parts > 1) { t.y_lo = t.h * part / j->parts; t.y_hi = t.h * (part + 1) / j->parts; }
-        draw_scene_ex(j->m, &t, j->fr, j->band, j->have_band, j->origin, j->window, j->n, j->n, j->xoff, j->wide, j->stage,
+        draw_scene_ex(j->m, &t, j->fr, j->band, j->have_band, j->origin, j->window, j->n, j->ny > 0 ? j->ny : j->n, j->xoff, j->wide, j->stage,
                       j->timing ? j->timing[part] : NULL, j->late_palette_safe);
     }
     remaster_faces_use(previous_faces);
@@ -862,6 +875,87 @@ static void replace_part(void *arg, int part)
     memcpy(j->kept[part], kept_hist, sizeof kept_hist);
 }
 
+/* The wide picture at the display's own size (rw x rh, the scene drawn at that size into t) without the GPU: as replace_hw_tex.hlsl's own_size_px. Each pixel of the
+ * picture is the game's own picture stretched linearly over the scene, as the display stretched the whole picture; where one of the four game pixels it is made from is the
+ * scene's (the replace step's test, read at this pixel of the scene) the scene's own pixel takes that share. The scene's colour is the replace step's: a bright whole line where
+ * the original drew a line of its colour nearby (in the middle) or anywhere (the margins). */
+typedef struct {
+    const uint8_t *src, *tag, *dac;
+    uint32_t *out;
+    const remaster_target *t;
+    int w, h, tw, xoff, rw, rh, x0, x1, y0, y1, parts, complete;
+} own_job;
+
+static uint32_t own_scene_colour(const own_job *j, long ti, int gx, int gy)
+{
+    const remaster_target *t = j->t;
+    const uint32_t col = t->color[ti], ls = t->line_strong[ti];
+    const int bright = (int)(ls >> 16 & 255) + (int)(ls >> 8 & 255) + (int)(ls & 255) > 200;
+    if (!bright || ls == col || line_behind_surface(t, ti)) return col;
+    if (gx < 0 || gx >= j->w) return ls;                     /* the margins: no original picture to ask */
+    for (int dy = -12; dy <= 12; dy++)
+        for (int dx = -12; dx <= 12; dx++) {
+            const int yy = gy + dy, xx = gx + dx;
+            if (yy < 0 || yy >= j->h || xx < 0 || xx >= j->w) continue;
+            const long ni = (long)yy * j->w + xx;
+            if (j->tag[ni] != DT_OUTLINE_FINE && j->tag[ni] != DT_OUTLINE_COARSE) continue;
+            const unsigned oc = j->src[ni];
+            const int dr = (int)(j->dac[oc * 3] << 2) - (int)(ls >> 16 & 255), dg = (int)(j->dac[oc * 3 + 1] << 2) - (int)(ls >> 8 & 255),
+                      db = (int)(j->dac[oc * 3 + 2] << 2) - (int)(ls & 255);
+            if (abs(dr) + abs(dg) + abs(db) < 96) return ls;
+        }
+    return col;
+}
+
+static void own_part(void *arg, int part)
+{
+    const own_job *j = (const own_job *)arg;
+    const remaster_target *t = j->t;
+    const int rlo = j->rh * part / j->parts, rhi = j->rh * (part + 1) / j->parts;
+    for (int y = rlo; y < rhi; y++) {
+        double sy = ((double)y + 0.5) * j->h / j->rh - 0.5;
+        if (sy < 0) sy = 0;
+        if (sy > j->h - 1) sy = j->h - 1;
+        const int py0 = (int)sy, py1 = py0 + 1 < j->h ? py0 + 1 : py0;
+        const double fy = sy - py0;
+        uint32_t *row = j->out + (long)y * j->rw;
+        for (int x = 0; x < j->rw; x++) {
+            double sx = ((double)x + 0.5) * j->tw / j->rw - 0.5;
+            if (sx < 0) sx = 0;
+            if (sx > j->tw - 1) sx = j->tw - 1;
+            const int px0 = (int)sx, px1 = px0 + 1 < j->tw ? px0 + 1 : px0;
+            const double fx = sx - px0;
+            const long ti = (long)y * j->rw + x;
+            double c[3] = { 0, 0, 0 }, ws = 0;
+            for (int k = 0; k < 4; k++) {
+                const double wt = ((k & 1) ? fx : 1.0 - fx) * ((k & 2) ? fy : 1.0 - fy);
+                if (wt <= 0.0) continue;
+                const int cx = (k & 1) ? px1 : px0, cy = (k & 2) ? py1 : py0, gx = cx - j->xoff;
+                int scene = 1;
+                if (gx >= 0 && gx < j->w) {
+                    const long i = (long)cy * j->w + gx;
+                    const uint8_t tg = j->tag[i];
+                    const int outline = tg == DT_OUTLINE_FINE || tg == DT_OUTLINE_COARSE;
+                    scene = gx >= j->x0 && gx < j->x1 && cy >= j->y0 && cy < j->y1 && (is_scene_tag(tg) || outline) &&
+                            (j->complete || outline || t->inv_z[ti] > 0.0f || (t->stroke_z && t->stroke_z[ti] > 0.0f) || is_span_tag(tg));
+                    if (!scene) {
+                        const unsigned oc = j->src[i];
+                        const unsigned cr = j->dac[oc * 3], cg = j->dac[oc * 3 + 1], cb = j->dac[oc * 3 + 2];
+                        c[0] += wt * (cr << 2 | cr >> 4); c[1] += wt * (cg << 2 | cg >> 4); c[2] += wt * (cb << 2 | cb >> 4);
+                    }
+                }
+                if (scene) ws += wt;
+            }
+            if (ws > 0.0) {
+                const int gx = (int)(sx + 0.5) - j->xoff, gy = (int)(sy + 0.5);
+                const uint32_t sc = own_scene_colour(j, ti, gx, gy);
+                c[0] += ws * (sc >> 16 & 255); c[1] += ws * (sc >> 8 & 255); c[2] += ws * (sc & 255);
+            }
+            row[x] = 0xFF000000u | (uint32_t)(c[0] + 0.5) << 16 | (uint32_t)(c[1] + 0.5) << 8 | (uint32_t)(c[2] + 0.5);
+        }
+    }
+}
+
 /* Whether the scene owns its background as well as its surfaces (a complete reconstruction: the sky and ground bands can be rebuilt from the recorded state). */
 static int scene_is_complete(const remaster_live *r)
 {
@@ -899,7 +993,7 @@ static struct {
 static F117_TLS gpu_trace_rec *g_line_recs;
 static F117_TLS size_t g_line_cap;
 
-#define REC_CHUNKS 8
+#define REC_CHUNKS 16
 typedef struct {
     gpu_trace_rec *poly, *line;
     size_t npoly, poly_cap, nline, line_cap;
@@ -919,26 +1013,6 @@ static struct {
     double cx, cy, sx, sy, line_w;
     int track_depth, late_palette;
 } g_rec_par;
-
-static inline int word_colour_pal(const uint32_t palette[256], unsigned word, unsigned darken, uint32_t *out)
-{
-    const unsigned ah = word >> 8 & 255, al = word & 255;
-    if (ah == 0xFB) return 0;
-    if (ah == 0xFF) {
-        unsigned pixel = al;
-        if (al >= 0xA0) {
-            const unsigned base = al & 0xF0;
-            pixel = al >= darken + base ? al - darken : base;
-        }
-        *out = palette[pixel];
-        return 1;
-    }
-    if (ah > 0xFB) { *out = palette[al]; return 1; }
-    const uint32_t a = palette[ah], b = palette[al];
-    *out = 0xFF000000u | ((((a >> 16 & 255) + (b >> 16 & 255)) / 2) << 16) | ((((a >> 8 & 255) + (b >> 8 & 255)) / 2) << 8) |
-           (((a & 255) + (b & 255)) / 2);
-    return 1;
-}
 
 static inline gpu_trace_rec *rec_chunk_push(gpu_trace_rec **arr, size_t *n, size_t *cap, int *failed)
 {
@@ -962,23 +1036,40 @@ static void rec_par_job(int k)
     const int track_depth = g_rec_par.track_depth, late_palette = g_rec_par.late_palette;
     ck->npoly = 0; ck->nline = 0; ck->max_inv_z = 0.0; ck->scale = 0.0; ck->near_z = 0;
     ck->failed = 0; ck->late_palette_safe = 1;
+    const size_t nchunk = to - from;
+    if (nchunk > ck->poly_cap) {
+        gpu_trace_rec *q = (gpu_trace_rec *)realloc(ck->poly, nchunk * sizeof *q);
+        if (!q) { ck->failed = 1; return; }
+        ck->poly = q; ck->poly_cap = nchunk;
+    }
+    int has_cw = 0, last_ok = 0, last_style = 0;
+    uint16_t last_cw = 0; uint8_t last_dk = 0;
+    uint32_t last_col = 0; unsigned last_idx = 0;
     for (size_t i = from; i < to; i++) {
         const remaster_prim *pr = &fr->prim[i];
         const int is_poly = pr->kind == SCENE_POLYGON && pr->n >= 3;
         const int is_line = pr->kind == SCENE_LINES || pr->kind == SCENE_DOTS;
         if ((!is_poly && !is_line) || remaster_extended_water_cut(pr)) continue;
         uint32_t colour;
-        if (!word_colour_pal(palette, pr->colour_word, pr->darken, &colour)) continue;
         unsigned idx = 0;
-        const int style = word_style(pr->colour_word, pr->darken, &idx);
+        int style = 0;
+        if (has_cw && pr->colour_word == last_cw && pr->darken == last_dk) {
+            if (!last_ok) continue;
+            colour = last_col; style = last_style; idx = last_idx;
+        } else {
+            has_cw = 1; last_cw = pr->colour_word; last_dk = pr->darken;
+            last_ok = word_colour_pal(palette, last_cw, last_dk, &last_col);
+            if (!last_ok) continue;
+            last_style = word_style(last_cw, last_dk, &last_idx);
+            colour = last_col; style = last_style; idx = last_idx;
+        }
         if (late_palette) {
             const unsigned high = pr->colour_word >> 8 & 255, low = pr->colour_word & 255;
             if ((high < 0xFB && (high == 0x0D || low == 0x0D)) || (style == 3 && is_poly)) ck->late_palette_safe = 0;
         }
         const int32_t near_z = pr->flat ? (int32_t)remaster_ground_near_z(pr->inv_depth_scale) : 0x10000;
         if (is_poly) {
-            gpu_trace_rec *r = rec_chunk_push(&ck->poly, &ck->npoly, &ck->poly_cap, &ck->failed);
-            if (!r) return;
+            gpu_trace_rec *r = &ck->poly[ck->npoly++];
             const int n = pr->n < 16 ? pr->n : 16;
             r->n = pr->n;
             for (int m = 0; m < n; m++) r->v[m] = pr->v[m];
@@ -1247,10 +1338,47 @@ static int gpu_prepare(remaster_live *r, const machine_t *m, int n, int w, int h
 #ifdef _WIN32
     const char *lines_env = getenv("F117_LINES");
     const char *spans_env = getenv("F117_RECORD_SPANS");
+    const char *hw_env = getenv("F117_HW_RASTER");
+    const char *raw_hw_off = getenv("F117_RAW_HW_OFF");
+    const int use_raw_hw = !(hw_env && *hw_env == '0') && !(raw_hw_off && *raw_hw_off == '1');
+    const remaster_prim *raw_prims = NULL;
+    uint32_t nraw_prims = 0;
     if (rec_parallel_on() && !(spans_env && *spans_env == '0') && r->done.n >= 1024 &&
         !(lines_env && !strcmp(lines_env, "old")) && !getenv("F117_FLAT_SHOW") &&
         !getenv("F117_REMASTER_PROBE") &&
-        !getenv("F117_RECORD_CHECK") && TryAcquireSRWLockExclusive(&g_rec_lock)) {
+        !getenv("F117_RECORD_CHECK")) {
+        if (use_raw_hw) {
+            const char *depth = getenv("F117_RECORD_DEPTH_BOUND");
+            g_track_depth = !(depth && *depth == '0');
+            g_depth = (record_depth){ 0 };
+            g_trace_n = 0; g_record_failed = 0; g_record_only = 1; remaster_trace_hook = gpu_trace_hook;
+            remaster_frame empty_fr; memset(&empty_fr, 0, sizeof empty_fr);
+            scene_job hdr = sj; hdr.fr = &empty_fr; hdr.stage = 1;
+            run_parts(scene_rows_part, &hdr, 1);
+            remaster_trace_hook = NULL; g_record_only = 0;
+            if (g_track_depth) {
+                int last_flat = -1; double last_scale = -1.0; double max_iz = 0.0;
+                const remaster_prim *pr = r->done.prim;
+                const size_t np = r->done.n;
+                for (size_t i = 0; i < np; i++) {
+                    if (pr[i].flat != last_flat || pr[i].inv_depth_scale != last_scale) {
+                        last_flat = pr[i].flat; last_scale = pr[i].inv_depth_scale;
+                        const int32_t nz = last_flat ? (int32_t)remaster_ground_near_z(last_scale) : 0x10000;
+                        if (nz > 0) {
+                            const double iz = (last_scale > 0.0 ? last_scale : 1.0) / nz;
+                            if (iz > max_iz) max_iz = iz;
+                        }
+                    }
+                }
+                g_depth.max_inv_z = max_iz;
+            }
+            poly_count = g_trace_n;
+            record_count = g_trace_n;
+            raw_prims = r->done.prim;
+            nraw_prims = (uint32_t)r->done.n;
+            goto rec_done;
+        }
+        if (TryAcquireSRWLockExclusive(&g_rec_lock)) {
         if (rec_par_ready()) {
             const char *depth = getenv("F117_RECORD_DEPTH_BOUND");
             g_track_depth = !(depth && *depth == '0');
@@ -1298,6 +1426,7 @@ static int gpu_prepare(remaster_live *r, const machine_t *m, int n, int w, int h
             goto rec_done;
         }
         ReleaseSRWLockExclusive(&g_rec_lock);
+        }
     }
 #endif
     line_count = record_scene(&sj, &line_recs);
@@ -1326,10 +1455,20 @@ rec_done:
     if (nspans) { gin->spans = g_par_spans; gin->nspans = nspans; }
     gin->max_inv_z = g_depth.max_inv_z;
     gin->late_palette = late_palette;
-    gin->w = w; gin->h = h; gin->tw = tw; gin->xoff = xoff;
+    gin->w = w; gin->h = h; gin->tw = tw; gin->xoff = xoff; gin->rw = g_own_w; gin->rh = g_own_h;
     gin->x0 = (int)(r->done_window[0] * n); gin->x1 = (int)((r->done_window[2] + 1) * n);
     gin->y0 = (int)(r->done_window[1] * n); gin->y1 = (int)((r->done_window[3] + 1) * n);
     gin->complete = complete; gin->tagflags = flags;
+    if (raw_prims && nraw_prims) {
+        gin->raw_prims = raw_prims;
+        gin->nraw_prims = nraw_prims;
+        gin->raw_cx = r->done_origin[0] * (double)n + (double)xoff;
+        gin->raw_cy = r->done_origin[1] * (double)n;
+        gin->raw_sx = 256.0 * (double)n;
+        gin->raw_sy = 256.0 * (double)n;
+        gin->raw_line_w = (double)n > 1.0 ? (double)n : 1.0;
+        gin->raw_far_light_perspective = far_light_size();
+    }
     if (r->done_far.ninst > 0 && r->done_far.nvtx > 0) {
         const double max_iz = g_depth.max_inv_z > 0.0 ? g_depth.max_inv_z : 0.01;
         const float ds = (float)(1.0 / max_iz);
@@ -1364,7 +1503,7 @@ int remaster_live_gpu_begin_ex(remaster_live *r, const machine_t *m, int n, int 
 {
     if (!g_gpu_begin_fn || !g_gpu_finish_fn || !r || !r->have_done || n < 1) return 0;
     const int w = 320 * n, h = 200 * n;
-    if (!(wide_w > w)) return 0;
+    if (wide_w < w) return 0;
     uint32_t palette[256];
     gpu_compose_in gin;
     static int split = -1; if (split < 0) split = getenv("F117_BEGIN_SPLIT") != NULL;   /* diagnostic: where gpu_begin's time goes (stderr, every 120th, mean) */
@@ -1415,7 +1554,7 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
     const int w = 320 * n, h = 200 * n;
     /* A wide picture (wide_w > w) is drawn once, on a canvas wide_w across with the game's own picture xoff pixels in: the composite
      * reads its centre, and the margins and the centre together are the wide picture (wide_out). */
-    const int tw = wide_w > w && mask && rgb && wide_out ? wide_w : w, xoff = (tw - w) / 2, wide = tw > w;
+    const int wide = wide_w >= w && mask && rgb && wide_out, tw = wide ? wide_w : w, xoff = (tw - w) / 2;      /* wide_w == w: a wide picture with no margins */
     int complete = scene_is_complete(r);
     line_series(r, m);
     {   /* F117_PRIM_HIST=FROM (diagnostic): the primitives of the first composite from that clock, counted by model and kind (to diff one walk mode against another) */
@@ -1458,6 +1597,7 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
         }
     }
     remaster_target t;
+    memset(&t, 0, sizeof t);
     t.w = tw; t.h = h;
     const int timed = getenv("F117_REMASTER_TIMING") != NULL;
     double worker_timing[REMASTER_PARTS][4] = { 0 };
@@ -1495,11 +1635,17 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
             }
         } else { free(gpu_check); gpu_check = NULL; }
     }
+    /* Without the GPU (or when it declines) the scene is drawn at the display's own size too (R107, the owner: true resolution, not a stretch), the
+     * game's picture stretched over it (own_part); the checks against the GPU keep the canvas (gpu_check: the host turns the own size off). */
+    const int own = wide && !gpu_check && g_own_w >= tw && g_own_h >= h && (g_own_w != tw || g_own_h != h);
+    const int dw = own ? g_own_w : tw, dh = own ? g_own_h : h;          /* the pixels the scene is drawn in */
+    t.w = dw; t.h = dh;
+    if (own) t.pen_ky = ((double)dh / h) / ((double)dw / tw);
     /* The CPU raster buffers (~315 MB at 4K) are only needed when the GPU fast
      * path declines or compares; allocate and wire them lazily here so GPU-only
      * runs never page-fault them. */
     static struct { void *p; size_t cap; } pool[10];
-    const size_t need[10] = { (size_t)tw * h * 4, (size_t)tw * h * 4, (size_t)tw * h * 2, (size_t)tw * h * 4, (size_t)tw * h * 4, (size_t)tw * h * 4, (size_t)tw * h * 4, (size_t)tw * h * 4, (size_t)tw * h * 4, (size_t)tw * h * 4 };
+    const size_t need[10] = { (size_t)dw * dh * 4, (size_t)dw * dh * 4, (size_t)dw * dh * 2, (size_t)dw * dh * 4, (size_t)dw * dh * 4, (size_t)dw * dh * 4, (size_t)dw * dh * 4, (size_t)dw * dh * 4, (size_t)dw * dh * 4, (size_t)dw * dh * 4 };
     for (int k = 0; k < 10; k++)
         if (pool[k].cap < need[k]) {
             void *q = realloc(pool[k].p, need[k]);
@@ -1521,13 +1667,14 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
     t.y_lo = t.y_hi = 0;
     {
         scene_job sj = { m, t, &r->done, r->done_band, r->done_have_band, wide, parts, 0, r->done_origin, r->done_window, (double)n, (double)xoff };
+        if (own) { sj.n = (double)n * dw / tw; sj.ny = (double)n * dh / h; sj.xoff = (double)xoff * dw / tw; }
         static F117_TLS decal_face_cache part_faces[REMASTER_PARTS];
         if (decal_faces_enabled()) sj.faces = part_faces;
         sj.timing = timed ? worker_timing : NULL;
         sj.row_tile = parts >= 8 && h >= 1200 ? 64 : 0;
         static int trace_done; const char *trace_spec = trace_done ? NULL : getenv("F117_GPU_DUMP");
         int tracing = 0;
-        if (trace_spec && parts == 1 && r->done.n > 50) {
+        if (trace_spec && !own && parts == 1 && r->done.n > 50) {
             const char *comma = strchr(trace_spec, ',');                 /* FILE,FROM[,MIN]: from that clock, with at least MIN primitives (a render-copy frame with far scenery) */
             const char *comma2 = comma ? strchr(comma + 1, ',') : NULL;
             const size_t min_prims = comma2 ? (size_t)strtoull(comma2 + 1, NULL, 0) : 0;
@@ -1559,6 +1706,11 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
     if (mask) memset(mask, 0, (size_t)w * h);
     const int x0 = (int)(r->done_window[0] * n), x1 = (int)((r->done_window[2] + 1) * n);
     const int y0 = (int)(r->done_window[1] * n), y1 = (int)((r->done_window[3] + 1) * n);
+    if (own) {                                   /* the picture at the display's own size: the game's picture is not changed (as on the GPU) */
+        own_job oj = { src, tag, dac, wide_out, &t, w, h, tw, xoff, dw, dh, x0, x1, y0, y1, parts, complete };
+        run_parts(own_part, &oj, parts);
+        return 1;
+    }
     long replaced = 0;
     long kept_hist[64] = { 0 };
     {
@@ -1725,6 +1877,7 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
             fprintf(stderr, "[timing] composite parts (ms, mean of %u): scene %.2f, worker maxima (clear %.2f, bands %.2f, polygons %.2f, lines %.2f), replace loop %.2f\n", s_n,
                     s_scene / s_n, s_worker_max[0] / s_n, s_worker_max[1] / s_n, s_worker_max[2] / s_n, s_worker_max[3] / s_n, s_loop / s_n);
     }
+    if (wide && g_own_w && g_own_h) remaster_stretch(wide_out, tw, h, g_own_w, g_own_h);
     return replaced > 0;
 }
 
@@ -2188,7 +2341,7 @@ int remaster_live_native(remaster_live *r, machine_t *m, const void *spec)
     if (t < r->ntmpl) { tb = r->tmpl[t].bytes; tparts = r->tmpl[t].parts; }
     else {
         const int mi = multi_find(r, m, n->bank, n->model, translation);
-        if (mi < 0) { if (timing) no_template++; r->native_missed++; { static int shown; if (shown++ < 6) fprintf(stderr, "[native] no template for bank %04X model %u (%u templates)\n", (unsigned)n->bank, (unsigned)n->model, r->ntmpl); } return 0; }
+        if (mi < 0) { if (timing) no_template++; r->native_missed++; { static int shown; if (shown++ < 6) rerun_note("[native] no template for bank %04X model %u (%u templates)\n", (unsigned)n->bank, (unsigned)n->model, r->ntmpl); } return 0; }
         if (!multi_fresh(r, mi, m->mem + ((uint32_t)ds << 4))) { if (timing) stale++; r->native_missed++; return 0; }
         tb = r->mtmpl[mi].bytes; tparts = r->mtmpl[mi].parts; toff = r->mtmpl[mi].off;
     }
@@ -2203,7 +2356,7 @@ int remaster_live_native(remaster_live *r, machine_t *m, const void *spec)
         if (timing) stale++;
         r->native_missed++;
         static int shown2;
-        if (shown2++ < 6) fprintf(stderr, "[native] template stale for bank %04X model %u: matrix %s, light %s\n", (unsigned)n->bank, (unsigned)n->model, matrix_same ? "same" : "differs", light_same ? "same" : "differs");
+        if (shown2++ < 6) rerun_note("[native] template stale for bank %04X model %u: matrix %s, light %s\n", (unsigned)n->bank, (unsigned)n->model, matrix_same ? "same" : "differs", light_same ? "same" : "differs");
         return 0;
     }
     static int check = -1, range_cull = -1;
@@ -2752,7 +2905,7 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
                 extern remaster_frame_copy *g_live_ring[8]; extern unsigned long long g_live_ring_steps;
                 remaster_frame_copy *c = g_live_ring[g_live_ring_steps % 8];
                 if (!c) c = g_live_ring[g_live_ring_steps % 8] = remaster_frame_copy_new();
-                if (c->cap < r->frame.n) { remaster_prim *q = (remaster_prim *)realloc(c->prim, r->frame.n * sizeof *q); if (q) { c->prim = q; c->cap = r->frame.n; } }
+                if (c->cap < r->frame.n) { remaster_prim *q = remaster_prim_realloc(c->prim, r->frame.n); if (q) { c->prim = q; c->cap = r->frame.n; } }
                 if (c->cap >= r->frame.n) { memcpy(c->prim, r->frame.prim, r->frame.n * sizeof *c->prim); c->n = r->frame.n; c->origin[0] = r->origin[0]; c->origin[1] = r->origin[1]; g_live_ring_steps++; }
             }
         }
@@ -2876,7 +3029,7 @@ void remaster_live_overlay_rect(remaster_live *r, double x, double y, double w, 
     remaster_frame *f = &r->frame;
     if (f->n == f->cap) {
         const size_t cap = f->cap ? f->cap * 2 : 256;
-        remaster_prim *q = (remaster_prim *)realloc(f->prim, cap * sizeof *q);
+        remaster_prim *q = remaster_prim_realloc(f->prim, cap);
         if (!q) return;
         f->prim = q; f->cap = cap;
     }
@@ -2930,7 +3083,7 @@ void remaster_live_overlay_line(remaster_live *r, double x0, double y0, double x
     remaster_frame *f = &r->frame;
     if (f->n == f->cap) {
         const size_t cap = f->cap ? f->cap * 2 : 256;
-        remaster_prim *q = (remaster_prim *)realloc(f->prim, cap * sizeof *q);
+        remaster_prim *q = remaster_prim_realloc(f->prim, cap);
         if (!q) return;
         f->prim = q; f->cap = cap;
     }
@@ -2991,14 +3144,14 @@ unsigned remaster_live_frames(const remaster_live *r) { return r->frames; }
 /* ---- Piece 2: the blend check (F117_BLEND_CHECK=1, docs/gpu-compositor.md) ---- */
 
 remaster_frame_copy *remaster_frame_copy_new(void) { return (remaster_frame_copy *)calloc(1, sizeof(remaster_frame_copy)); }
-void remaster_frame_copy_free(remaster_frame_copy *c) { if (c) { free(c->prim); free(c); } }
+void remaster_frame_copy_free(remaster_frame_copy *c) { if (c) { remaster_prim_free(c->prim); free(c); } }
 
 int remaster_live_done_clone(const remaster_live *r, remaster_frame_copy *out)
 {
     if (!r || !out || !r->have_done) return 0;
     if (out->cap < r->done.n) {        /* half as much again (F117_EXACT_GROW=1: exactly the count, the first version): late in a long flight the scene grows nearly every step, and an exact growth moved the whole copy each time */
         const size_t cap = s2_grow_cap(r->done.n);
-        remaster_prim *q = (remaster_prim *)realloc(out->prim, cap * sizeof *q);
+        remaster_prim *q = remaster_prim_realloc(out->prim, cap);
         if (!q) return 0;
         out->prim = q; out->cap = cap;
     }
@@ -3678,7 +3831,7 @@ int remaster_live_native_permute(const uint32_t *perm, size_t n)
 {
     static F117_TLS nat_rec *tmp; static F117_TLS size_t cap;
     if (n > g_nrec_cap) return 0;
-    if (n > cap) { nat_rec *q = (nat_rec *)realloc(tmp, n * sizeof *q); if (!q) return 0; tmp = q; cap = n; }
+    if (n > cap) { const size_t nc = n + n / 2; nat_rec *q = (nat_rec *)realloc(tmp, nc * sizeof *q); if (!q) return 0; tmp = q; cap = nc; }
     for (size_t k = 0; k < n; k++) tmp[k] = g_nrec[perm[k]];
     memcpy(g_nrec, tmp, n * sizeof *tmp);
     return 1;
@@ -3830,7 +3983,7 @@ void remaster_live_native_commit(remaster_live *r, machine_t *m, size_t k)
     if (f->n + rc->n > f->cap) {
         size_t cap = f->cap ? f->cap : 256;
         while (cap < f->n + rc->n) cap *= 2;
-        remaster_prim *p = (remaster_prim *)realloc(f->prim, cap * sizeof *p);
+        remaster_prim *p = remaster_prim_realloc(f->prim, cap);
         if (!p) return;
         f->prim = p; f->cap = cap;
     }
@@ -3913,7 +4066,7 @@ void remaster_live_native_commit_range(remaster_live *r, machine_t *m, size_t k0
     if (f->n + total > f->cap) {
         size_t c = f->cap ? f->cap : 256;
         while (c < f->n + total) c *= 2;
-        remaster_prim *p = (remaster_prim *)realloc(f->prim, c * sizeof *p);
+        remaster_prim *p = remaster_prim_realloc(f->prim, c);
         if (!p) return;
         f->prim = p; f->cap = c;
     }
@@ -4252,7 +4405,7 @@ int remaster_live_stage2_blend(remaster_live *r, const remaster_frame_copy *a, c
     g_blend_t[2] = 0;
     if (o->cap < nr->n) {               /* half as much again, not exactly the count: an exact growth moved the whole output (about 18 MB at 70,000 primitives, 3.6-4 ms) in a third to a half of the late flight's pictures after 9 G */
         const size_t cap = s2_grow_cap(nr->n);
-        remaster_prim *q = (remaster_prim *)realloc(o->prim, cap * sizeof *q);
+        remaster_prim *q = remaster_prim_realloc(o->prim, cap);
         if (!q) return 0;
         o->prim = q; o->cap = cap;
         g_blend_t[2] = now_ms() - bt_all;
@@ -4417,7 +4570,7 @@ int remaster_stage2_add_projectiles(remaster_live *r, const remaster_live *pass,
     }
     if (f->n + add > f->cap) {
         const size_t cap = s2_grow_cap(f->n + add);
-        remaster_prim *prim = realloc(f->prim, cap * sizeof *prim);
+        remaster_prim *prim = remaster_prim_realloc(f->prim, cap);
         if (!prim) return 0;
         f->prim = prim;
         f->cap = cap;

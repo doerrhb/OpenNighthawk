@@ -17,12 +17,20 @@ Valid launch values outside the presets remain visible and are preserved until
 you deliberately choose a preset or reset defaults.
 
 Audio Settings groups the DOS sound driver, music/effects sources, Roland
-output, speaker speech, AdLib speech and AdLib emulation. AdLib speech (R103) plays the AdLib driver's digitised speech as a Sound Blaster DAC would (`dac`, the default) or by the original, much quieter OPL method (`opl`; `--adlib-speech`). Music from and Effects from choose which version's sound plays: the best available (default), the Macintosh recordings you supplied, or the DOS drivers (`--music-source`, `--sound-source`).
+output, speaker speech, AdLib speech and AdLib emulation. AdLib speech (R103) plays the AdLib driver's digitised speech as a Sound Blaster DAC would (`dac`, the default) or by the original, much quieter OPL method (`opl`; `--adlib-speech`). Music from and Effects from choose which version's sound plays: the best available (default), the Macintosh recordings the setup wizard imported from your own Mac copy, or the DOS drivers (`--music-source`, `--sound-source`). With effects from the Mac, Mac-only sounds (off by default, the owner's choice of 16 Dec, `mac-only-sounds`) plays the Mac's recordings at the moments where DOS is silent: the hangar door as each flight opens (324), countermeasures empty (307), the pause opening and closing (325), and the Transfer Request's approval (325, the Mac's APPROVED stamp, where DOS signs). Mac engine (off by default, the owner's choice of 16 Dec, `mac-engine`) plays the Mac's engine, its start (311), a steady loop (500) and its stop (312), in place of the DOS engine; the Mac's loop keeps one pitch, where the DOS engine follows the airspeed. Both apply at once; with Mac engine turned off in flight the DOS engine returns at its next start (after a pause, for one).
 
 Music volume, Effects volume and Speech volume change immediately. Each ranges from
 0 (mute) to 100 (original level, the default). Muting leaves playback running.
 Use Save to keep your choices in f117a.ini. The keys are `music-volume`,
-`effects-volume` and `speech-volume`. The same names with a leading `--` work
+`effects-volume` and `speech-volume`.
+
+Mac recordings, Roland, AdLib and PC speaker set the volume of each source in
+the same way, from 0 to 200 (`mac-volume`, `roland-volume`, `adlib-volume`,
+`speaker-volume`). 100, the default, balances them ([measurements](r103-audio.md#balance-between-the-sources)).
+Above 100 loud passages can distort; to make everything louder, raise Master volume.
+A Roland on a Windows MIDI port can only be turned down here.
+
+The same names with a leading `--` work
 on the command line. Roland uses MIDI expression, so the response depends on
 the synthesizer and existing reverb can decay after a change.
 
@@ -87,6 +95,12 @@ Model detail (Remastered only, applied at once): Full (default) draws every buil
 Remastered view (Remastered only, applied at once): Wide (default) fills a wide window with a wider view of the world, the game's own picture
 (HUD, cockpit) staying at its size in the middle. 4:3 keeps the original's framing: the same Remastered redraw, without the original's road and
 coastline jitter, at 4:3 with black bars at the sides of a wide window. In a 4:3 window both settings give the same picture.
+
+Remastered draws the 3-D world at the window's own size, whatever its shape: 3840 x 2160, 3440 x 1440, 2560 x 1600, 1920 x 1080 (R107), with
+the GPU renderer or without it. The cockpit, HUD and text are the game's own picture, redrawn at Picture detail and stretched, because the game's
+pixels are 1.2 times as tall as wide. When Picture detail is set to a step that does not fit the window, it draws 240 lines for each step. Until
+16 December 2026 this was an option, 3-D resolution (`remaster-resolution`), with a stretched picture of 200 lines a step the default (3840 x 1800
+on a 4K screen); a settings file that still has the line keeps working.
 
 Terrain dots (Remastered only, applied at once) sets how far the small dark dots that add detail to plain ground are drawn: Original keeps the game's own reach
 (default), Near, Far and Maximum draw them as far as the Draw distance setting reaches. Lit points (lights) always follow Draw distance.

@@ -1,6 +1,6 @@
 # Handoff
 
-## Current state, 14 December 2026 (read first)
+## Current state, 15 December 2026 (read first)
 
 **Limit this file to 10,000 characters** (`py tools/progress.py --title` warns). This section is the only current one: replace it, do not
 stack another above it. Older text stays in git: `git log -p -- handoff.md docs/archive`.
@@ -10,28 +10,32 @@ Keep each [owner issue](docs/owner-issues.md) until the owner agrees to close it
 **Phase 2 is complete.** P1 and P2v4 are 100.00% (`docs/p2v4-failures.tsv`). A fixture-only matched byte needs a reason in
 `docs/reference-reviewed.tsv`. After any change to matched code, refresh the census before trusting `--title`.
 
-**Released** `v2026.12.09-2` (latest). On master since: R97, R98, R100, R101 copy cuts (`20f028fe`, `0199952f`, `7befa16d`), R102 (`263dd7d`, 63/63 routes exact), [R103 audio](docs/r103-audio.md) (`7c53a7ca` speech + `bb625033` live Music/Effects/Speech levels, byte-identical defaults), R104, and R105 (`SEA` on in Recommended, `QUIZ` alone off; owner approved 12 Dec).
+**Released** `v2026.12.17` (`c01869e1`; gate `macsnd1216` GATE-PASS, `verify_flights` as reviewed, ZIP set up through `prepare.cmd` with and without inputs). Earlier releases: `git log -p -- handoff.md`.
 
 **R101 4K/60 (prior pass, 12–13 Dec).** Alternating GPU buffers at 60 Hz vsync passed [all eight flights](docs/gpu-compositor.md#alternating-gpu-buffers) visibly (`F117_ROTATE_BUFFERS=0` restores previous). `F117_OVERLAP_COPY=1` stays opt-in after [16 normal/4-core runs](docs/frame-benchmark.md#secret-and-long2-normal-vs-reduced-cpu-decision-13-dec-2026). VSync, Low-latency copy and Screen shake are in Video settings (`1b063eba`).
 
-**R101 4K/120** The 13 Dec baseline lacked gpu_hw_far_vs.dxil. The old gate covered the default path. Its opt-in timing cannot establish performance with complete scenery. The display is 4K/60 only. Off/Auto/On is in Video and needs restart. Auto uses Remastered GPU above 65 Hz or VSync off. R106 owner chose B in both Remastered paths. See docs/coastline-reconstruction.md. Matched code and Original remain unchanged.
+**R101 4K/120** The 13 Dec baseline lacked gpu_hw_far_vs.dxil. The display is 4K/60 only. Off/Auto/On is in Video and needs restart. Auto uses Remastered GPU above 65 Hz or VSync off.
 
-**Release HELD at 6c97ff6b.** Owner requested release after 4K/60 passes. No tag published. [14 Dec checks, commands and recovered parity paths](docs/frame-benchmark.md#14-december-release-checks). Runway held first picture. Airair missed on picture two after seek (21.18/25.21 ms). Continuous Airair cleared that stretch but hit 23.36 ms at 3.044569203 G, 22.04 ms GPU fence. Count it. Reject warm14a. Clock ramp is a lead only.
+**New in `v2026.12.17`:** R107 true resolution always, sound audit + source sliders, D104, Mac-only sounds and Mac engine (both off), the library (`library.cmd`) and RecompLauncher Mac/MT-32 add-ons with `keeps_copy`.
 
-**Next /goal** Fix both Airair cases hidden, then ask before fullscreen verification. Rebuild, gate and repackage before release. Then tune [120 Hz](docs/r101-120-plan.md): profile1214d worker p99 Long2 8.83, Today 8.25, Airair 9.36 ms with 7.934 s lost. Keep Off default.
+**4K/120** ([plan and table](docs/r101-120-plan.md)): hidden sweep `r101-120-sweep1215h` on an idle PC: `165–241 fps`, `0.0 ms` lost on all eight; hitches `0` on seven, airair `1` (10.70 ms), then `0` in four repeats. Not shown on a 120 Hz display (the owner's is 4K/60). High-refresh stays Off by default. **Next:** a run on a 120 Hz display.
 
-**14 Dec checks** r106refs1214 GATE-PASS. 805+63 tests, 5,615,851 lockstep states exact, 12/12 host. R106 owner approved. 22/901 Runway hashes changed per distance, all 24 changed Maximum pixels match Original-distance Remastered. r106control14 restored all 15 historical comparisons. New baseline[-farair]-r106 references documented in tools/renderer_bench/README.md. Three fixed-clock shots exact.
+**Hardware-path changes:** the guards pin that path off, so also run `pixcmp.py` (2,553 pictures, 0 differ on 15 Dec). Time with `F117_COLLECT_SYNC=0`. R106 owner approved (`baseline[-farair]-r106` in `tools/renderer_bench/README.md`).
 
 **Measuring traps:** a replay's pictures before "replay seek done" are inline copies (copy ahead off): airair's "1.13% late" were all
 there (airair's seek ends at 5.4 G, long2's 10.8 G, secret's 8.1 G). Test exes need every `*.dxil` beside them; a run's first 2 s differ
 run to run; compare two runs of each build, alternating; fingerprints (`fp.sh`) only from sequential runs; never `start /wait` from Git Bash;
 ask before any visible run (screensaver off); no game runs during a gate.
 
-**Reviews.** R93 and R104 approved. R102 dot swap approved, projected strokes corrected, 63/63 routes exact. R103 DAC speech +12.53 dB over engine, GOG SB Pro 2 +11.87. Keep gain. Clips in Desktop/ONShots/20261212-R103-speech. R94 awaits hardware, R95 reporter confirmation, R97 owner check and R98 listening on real hardware.
+**R107 true 4K (top priority).** Always on since 16 Dec (owner: no option; [how, checks](docs/gpu-compositor.md#the-displays-own-size-16-december-2026)). Earlier 4K = 3840 x 1800. Full screen 60 on all eight flights.
+
+**Sound balance (S8):** source sliders, built 16 Dec; needs the owner's ear.
+
+**Reviews.** R93 and R104 approved. R102 dot swap approved, projected strokes corrected, 63/63 routes exact. R103 DAC speech +12.53 dB over engine, GOG SB Pro 2 +11.87. Keep gain. R94 awaits hardware, R95 reporter confirmation, R97 owner check and R98 listening on real hardware.
 
 **Baselines.** `dd47aec12ff0547b` is the required hash at 4.8 G (`guards.sh statehash`). Source `private/step6/gate_env.sh`
-(`+ F117_FLAT_UNSCALE=0` against older baselines) before guard checks. Gate: `private/step6/gate.sh NAME` (about 29 min; latest
-`r106refs1214`, 14 Dec). Run bash scripts with `C:/Program Files/Git/bin/bash.exe` (never WSL).
+(`+ F117_FLAT_UNSCALE=0` against older baselines) before guard checks. Gate: `private/step6/gate.sh NAME` (about 27 min; latest
+`snd1216a`, 16 Dec). Run bash scripts with `C:/Program Files/Git/bin/bash.exe` (never WSL).
 
 **Hardware drawing is the default** (owner, 3 Dec); `F117_HW_RASTER=0` turns it off and the guards pin it off (exact compositor).
 Copy ahead is the default (`F117_COPY_AHEAD=0` off). **Renderer evidence** (`docs/renderer-audit.md`): replay each flight with its own
@@ -57,6 +61,7 @@ sound setup, and take the Original's picture before blaming Remastered: `D:/F117
 - `.\tools\build.cmd` from PowerShell. Set `F117_HIDDEN_WINDOW=1 SDL_AUDIODRIVER=dummy` for silent hidden game and GPU checks. The GPU gate uses SDL's normal video driver. Python is `py`.
 - Write patch scripts to a file to preserve backslashes. Encode output before opening the destination for writing.
 - A worktree needs `tools\build.cmd "-DF117R_GEN_DIR=C:/Users/Tideg/f117-recomp-local/gen"`, or the lockstep tests are not registered.
+- Sound matches by code, every platform: docs/sound-code-proof.md (16 Dec). Board reviewed; 38 is Mac 200 by ear.
 - Do not compare the app with `F117R_NO_MATCHED=1` (translated code skips the sound hooks).
 - A matched routine sharing an entry with a drawing observer records before it declines (`tests/test_observe_order.py`).
 - Worktrees under `D:/f117-wt`, `rescue/*` branches and stashes are kept until the owner agrees to delete them. Never push `rescue/*`:
@@ -70,7 +75,7 @@ Scoring decisions with dates are in [docs/progress.md](docs/progress.md); this i
   Keep all original graphics; no vector replacements.
 - **Phase 3 features are off or inert unless asked for:** `--crt`, `--subtitles`, `--sound`, `--remap`, `pad-*`, `--watch` and the
   settings menu (Ctrl+Alt+S) change nothing in the game's logic.
-- **Normal play:** 15 Hz / 60 MIPS, all 33 normal-play fixes on. `--fix QUIZ` adds the opt-in. Parity uses `--fix none`.
+- **Normal play:** 15 Hz / 60 MIPS, all 35 normal-play fixes on. `--fix QUIZ` adds the opt-in. Parity uses `--fix none`.
 - **Keep checks intact.** Parallelise independent work. Batch 30–50 routines per gate and keep proof agents out during gates.
 - **No screen takeover, no sound:** emulators run headless, silent and hidden; ask before anything visible.
 - **Fixes to accepted bodies are re-proved and gated before they are committed as accepted.**
@@ -92,8 +97,8 @@ Presentation:
 ## Where things are
 
 - Game install `D:/GOG/F-117A`: never mounted or written; copy per run that needs state.
-- Phase 3 generated files (sound sweeps, rendered clips, speech cuts, memory dumps): `C:/Users/Tideg/f117-recomp-local/p3-session-29oct/`;
-  MT-32 ROMs: `C:/Users/Tideg/f117-recomp-local/roms`; the sound page: https://claude.ai/artifact/1jdGUvk4aD8bsCSxDvJbta.
+- Sound board clips and renderer: `C:/Users/Tideg/f117-recomp-local/sound-board`;
+  MT-32 ROMs: `C:/Users/Tideg/f117-recomp-local/roms`; the sound page: https://claude.ai/artifact/F1L8R5uFN1BPhf4aiuCfFK.
 - Generated code `C:/Users/Tideg/f117-recomp-local/gen` (never committed); coverage and route outputs beside it.
 - Ghidra 12.2: `D:/ghidra-trial/ghidra/ghidra_12.2_PUBLIC`; reuse `proj/all_SETUP.gpr`, `proj/rng_SETUP.gpr` and `out_ranges/`. Resolve address aliases against matched starts first (VGAME `1132:0002` aliases `1058:0DA2`; `1132:0052` aliases `1058:0DF2`). Verify decompiler leads against bytes, routes and lockstep/mutation/acceptance checks.
 - Proofs, gates and evidence: `D:/f117-gate/` (`p2-*` proofs, `p2-batch-*-accept` gates, `kit/`, `accept-kit/`,
