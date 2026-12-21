@@ -277,7 +277,9 @@ if(F117R_BUILD_APP)
     copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/f117a.example.ini $<TARGET_FILE_DIR:f117a>)
   add_custom_command(TARGET f117a POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:f117a>/overlay
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/overlay/extended_cockpit.png $<TARGET_FILE_DIR:f117a>/overlay/extended_cockpit.png)
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/overlay/extended_cockpit.png $<TARGET_FILE_DIR:f117a>/overlay/extended_cockpit.png
+    COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:f117a>/icon
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${CMAKE_CURRENT_SOURCE_DIR}/icon/f117_nighthawk.ico $<TARGET_FILE_DIR:f117a>/icon/f117_nighthawk.ico)
   if(F117R_GEN_DIR)
     target_link_libraries(f117a PRIVATE f117recomp)
   else()

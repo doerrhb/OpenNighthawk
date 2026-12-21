@@ -89,6 +89,13 @@ if ($InstallDir) {
         New-Item -ItemType Directory -Force -Path $ovDst | Out-Null
         Copy-Item -LiteralPath $ovSrc -Destination (Join-Path $ovDst 'extended_cockpit.png') -Force
     }
+    $icoSrc = Join-Path $build 'icon\f117_nighthawk.ico'
+    if (-not (Test-Path -LiteralPath $icoSrc)) { $icoSrc = Join-Path (Split-Path $PSScriptRoot) 'icon\f117_nighthawk.ico' }
+    if (Test-Path -LiteralPath $icoSrc) {
+        $icoDst = Join-Path $InstallDir 'icon'
+        New-Item -ItemType Directory -Force -Path $icoDst | Out-Null
+        Copy-Item -LiteralPath $icoSrc -Destination (Join-Path $icoDst 'f117_nighthawk.ico') -Force
+    }
     $exe = Join-Path $InstallDir 'f117a.exe'
     if (-not (Test-Path -LiteralPath $exe)) { throw 'Installing the game executable failed.' }
     try {
@@ -132,6 +139,7 @@ if ($ShortcutPath) { $targets += $ShortcutPath }
 elseif (-not $NoDesktopShortcut) { $targets += Join-Path ([Environment]::GetFolderPath('Desktop')) 'OpenNighthawk.lnk' }
 $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'OpenNighthawk'
 if ($StartMenu -and -not $NoSystemEntries) { New-Item -ItemType Directory -Force -Path $menu | Out-Null; $targets += Join-Path $menu 'OpenNighthawk.lnk' }
+$icoFile = Join-Path (Split-Path $exe) 'icon\f117_nighthawk.ico'
 $shell = New-Object -ComObject WScript.Shell
 foreach ($target in $targets) {
     $target = Assert-F117OutputPath -Path $target -GameDirectory $accepted
@@ -140,6 +148,7 @@ foreach ($target in $targets) {
     $shortcut.TargetPath = $exe
     $shortcut.Arguments = '--data "' + $accepted + '"'
     $shortcut.WorkingDirectory = Split-Path $exe
+    if (Test-Path -LiteralPath $icoFile) { $shortcut.IconLocation = "$icoFile,0" }
     $shortcut.Save()
     Write-Host "## Shortcut: $target"
 }
@@ -158,8 +167,9 @@ if ($InstallDir) {
     $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenNighthawk'
     New-Item -Path $key -Force | Out-Null
     $kb = [int]((Get-ChildItem -LiteralPath $InstallDir -Recurse -File | Measure-Object Length -Sum).Sum / 1KB)
+    $displayIcon = if (Test-Path -LiteralPath $icoFile) { $icoFile } else { $exe }
     $values = @{ DisplayName='OpenNighthawk'; DisplayVersion=(Get-Date -Format 'yyyy.MM.dd'); Publisher='OpenNighthawk (built on this PC)';
-                 InstallLocation=$InstallDir; DisplayIcon=$exe; UninstallString=$uninstallCommand }
+                 InstallLocation=$InstallDir; DisplayIcon=$displayIcon; UninstallString=$uninstallCommand }
     foreach ($k in $values.Keys) { New-ItemProperty -Path $key -Name $k -Value $values[$k] -PropertyType String -Force | Out-Null }
     foreach ($k in 'NoModify','NoRepair') { New-ItemProperty -Path $key -Name $k -Value 1 -PropertyType DWord -Force | Out-Null }
     New-ItemProperty -Path $key -Name 'EstimatedSize' -Value $kb -PropertyType DWord -Force | Out-Null
