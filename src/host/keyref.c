@@ -88,7 +88,7 @@ static const keyref_row PAGE4[] = {
     { "This key list", "Ctrl+Alt+K" },
     { "Turn its pages", "left / right arrow" },
     { "Pause the game", "Ctrl+Alt+P" },
-    { "Extended cockpit", "Ctrl+Alt+O" },
+    { "Cockpit fwd overlay", "Ctrl+Alt+O" },
     { "Full screen on / off", "Alt+Enter" },
     { "Quit", "Ctrl+Alt+F12" },
     { NULL, "WATCHING A SAVED FLIGHT" },

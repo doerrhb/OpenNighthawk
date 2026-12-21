@@ -1,23 +1,26 @@
 # OpenNighthawk (F-117A Recompilation)
 
-> **About this fork (`cockpit-overlay` branch):** This fork of
+> **About this fork (Cockpit Forward View Widescreen Overlay):** This fork of
 > [TideGear/OpenNighthawk](https://github.com/TideGear/OpenNighthawk) adds an
-> optional **16:9 widescreen extended cockpit overlay** while keeping `master`
-> synced with upstream.
+> optional **cockpit forward view widescreen overlay** (`cockpit-overlay`
+> branch) while keeping `master` synced with upstream. It complements
+> upstream's built-in **Extended cockpit** option (which extends the left,
+> right, and rear cockpit views) by filling in the **forward** cockpit view.
 >
 > **What changed & how it works:**
-> - **Fixes cut-off 4:3 cockpit edges in 16:9:** In widescreen Remastered mode,
->   the 3D world fills 16:9 while the original 4:3 cockpit stays centered.
->   `overlay/extended_cockpit.png` fills in the left and right side panels over
->   the widescreen edges without altering the 3D scene, HUD, or menus.
-> - **Front cockpit only:** Tracks the game's cockpit/camera flags
+> - **Fixes cut-off 4:3 forward cockpit edges in 16:9:** In widescreen
+>   Remastered mode, the 3D world fills 16:9 while the original 4:3 cockpit
+>   stays centered. `overlay/extended_cockpit.png` fills in the left and right
+>   side panels over the widescreen edges without altering the 3D scene, HUD,
+>   or menus.
+> - **Forward cockpit view only:** Tracks the game's cockpit/camera flags
 >   (`DS:0x368C != 0` and `DS:0xC0A6 == 0` in `src/present/remaster_live.c`) per
 >   frame so the overlay only appears when looking forward inside the cockpit—not
 >   when looking left/right/rear, in external views, or when the cockpit is
 >   hidden.
 > - **Optional & toggleable:** Enabled by default when
 >   `overlay/extended_cockpit.png` is present. Toggle live in-game with
->   `Ctrl+Alt+O`, via **Settings (`Ctrl+Alt+S`) → Video → Extended cockpit**,
+>   `Ctrl+Alt+O`, via **Settings (`Ctrl+Alt+S`) → Display → Forward overlay**,
 >   in `f117a.ini` (`cockpit-overlay = yes|no`), or on the command line
 >   (`--cockpit-overlay` / `--no-cockpit-overlay`).
 > - **Editable artwork:** `overlay/extended_cockpit.png` is a standard

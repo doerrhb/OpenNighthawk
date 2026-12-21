@@ -5021,7 +5021,7 @@ int main(int argc, char **argv)
                     }
                     if (ev.key.scancode == SDL_SCANCODE_O) {
                         g_cockpit_overlay = !g_cockpit_overlay;
-                        g_shot_note = g_cockpit_overlay ? "Extended cockpit on" : "Extended cockpit off";
+                        g_shot_note = g_cockpit_overlay ? "Forward cockpit overlay on" : "Forward cockpit overlay off";
                         g_shot_note_until = SDL_GetTicks() + 1800;
                         break;
                     }
