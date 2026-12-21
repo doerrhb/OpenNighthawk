@@ -4,7 +4,7 @@
  *           [--engine interp|recomp] [--time-us N]
  *           [--type WHEN:KEYS]... [--click WHEN:X,Y]... [--move WHEN:X,Y]... [--hold MS]
  *           [--record FILE] [--replay FILE]
- *           [--hash-every N] [--hash-from N] [--peek LINEAR] [--dump LINEAR:LENGTH] [--observe FILE:FROM:TO] [--trace FROM:TO:FILE]
+ *           [--hash-every N] [--hash-from N] [--peek LINEAR | --peek-vgame DSOFF] [--dump LINEAR:LENGTH] [--observe FILE:FROM:TO] [--trace FROM:TO:FILE]
  *           [--coverage FILE] [--screen FILE.ppm] [--shots EVERY:PREFIX | --shots-vga PREFIX] [--shots-start CLOCK] [--shot-meta FILE]
  *           [--shots-changed] [--frame-log FILE] [--no-mouse] [--present scan|replay|interp]
  *           [--present-scale N] [--present-line-width N] [--present-age interp|extrapolate]
@@ -443,7 +443,7 @@ static const uint8_t g_diag_rgb[DT_COUNT][3] = {
     [DT_HUD_COARSE] = { 160, 160, 0 }, [DT_OUTLINE_COARSE] = { 160, 130, 0 }, [DT_TICKS_COARSE] = { 130, 130, 0 },
     [DT_TEXT] = { 255, 255, 255 }, [DT_SPRITE] = { 0, 200, 255 }, [DT_SPRITE_RLE] = { 150, 230, 255 },
     [DT_BLIT_UNHELD] = { 70, 70, 255 }, [DT_BLIT_COARSE] = { 150, 150, 150 }, [DT_PAGECOPY] = { 100, 100, 100 },
-    [DT_X_DELTA] = { 120, 80, 40 }, [DT_OTHER] = { 255, 0, 200 },
+    [DT_X_DELTA] = { 120, 80, 40 }, [DT_OTHER] = { 255, 0, 200 }, [DT_VIEW_ART] = { 0, 120, 255 },
 };
 
 /* Holes in the fine picture of a window (original pixels, x1 and y1 exclusive), counted in fine pixels.
@@ -676,6 +676,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--boot-ms") && v) { boot_ms = strtoull(v, NULL, 0); i++; }
         else if (!strcmp(a, "--hash-every") && v) { hash_every = strtoull(v, NULL, 0); i++; }
         else if (!strcmp(a, "--peek") && v) { peek_at = strtoul(v, NULL, 16); peek_on = 1; i++; }
+        else if (!strcmp(a, "--peek-vgame") && v) { peek_at = strtoul(v, NULL, 16); peek_on = 2; i++; }   /* hex offset in VGAME's data segment (psp + 10h + 1E42h) */
         else if (!strcmp(a, "--observe") && v) {
             /* FILE may hold a drive letter's colon: split FROM and TO off the right. */
             char path[600]; unsigned long long f = 0, t = ~0ull;
@@ -966,8 +967,12 @@ int main(int argc, char **argv)
         if (m.cpu.icount >= next_hash) {
             printf("[hash] %llu %016llx %s\n", (unsigned long long)m.cpu.icount,
                    (unsigned long long)state_hash(&m), dos_current_program(&m));
-            if (peek_on)
+            if (peek_on == 1)
                 printf("[peek] %llu %05X %04X\n", (unsigned long long)m.cpu.icount, peek_at, mem_read16(&m.cpu, peek_at));
+            else if (peek_on == 2 && !strcmp(dos_current_program(&m), "VGAME.EXE")) {
+                const uint32_t at = (((uint32_t)dos_current_psp(&m) + 0x10u + 0x1E42u) << 4) + peek_at;
+                printf("[peek] %llu DS:%04X %04X\n", (unsigned long long)m.cpu.icount, peek_at, mem_read16(&m.cpu, at));
+            }
             next_hash += hash_every;
         }
         if (rc != RUN_SLICE) break;

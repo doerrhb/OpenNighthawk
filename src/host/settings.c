@@ -10,9 +10,13 @@
 
 static const char *const C_PRESENTATION[] = { "original", "enhanced", "remastered", NULL };
 static const char *const C_FIXES[] = { "original", "recommended", "custom", NULL };
+/* R115 (owner, 18 Dec 2026): the PC of the era sets the pace while no fix holds it (D1REAL off): a clock of this machine tuned to 86Box's
+ * processor on the parked jet (docs/speed-sweep.md, "Era PC clocks"); Modern leaves the Advanced machine clock in charge. */
+static const char *const C_ERA[] = { "386DX-25", "386DX-33", "386DX-40", "486SX-25", "486DX-33", "Modern", NULL };
 static const char *const C_SCALE[] = { "1", "2", "3", "4", "5", "6", NULL };
 static const char *const C_REFRESH[] = { "off", "auto", "on", NULL };
 static const char *const C_YESNO[] = { "no", "yes", NULL };
+static const char *const C_LOOK[] = { "hold", "latch", NULL };
 static const char *const C_SPEAKER[] = { "realsound", "pwm", NULL };
 static const char *const C_TIMING[] = { "dosbox", "386", NULL };
 static const char *const C_SOUND[] = { "ask", "adlib", "roland", "speaker", NULL };
@@ -20,7 +24,7 @@ static const char *const C_SOURCE[] = { "default", "mac", "dos", NULL };      /*
 static const char *const C_ROLAND[] = { "munt", "windows", "off", NULL };
 static const char *const C_HZ[] = { "8", "15", NULL };
 static const char *const C_OPL[] = { "dbopl", "nuked", NULL };
-static const char *const C_SPEECH[] = { "dac", "opl", NULL };
+static const char *const C_SPEECH[] = { "dac", "dac-levels", "opl", NULL };
 static const char *const C_WIDTH[] = { "auto", "1", "2", "3", "4", NULL };
 static const char *const C_AGE[] = { "interp", "extrapolate", NULL };
 static const char *const C_DEAD[] = { "0", "5", "10", "15", "20", "25", "30", NULL };
@@ -101,6 +105,7 @@ static const char *const C_SOURCE_VOLUME[] = {
 static const setting_def DEFS[] = {
     { "presentation", "Presentation",     C_PRESENTATION, 0, 0 },
     { "fixes",        "Fixes",            C_FIXES,        1, 0 },
+    { "era-pc",       "PC of the era",    C_ERA,          4, 0 },     /* R115: 486DX-33 unless chosen */
     { "scale",        "Window size",      C_SCALE,        2, 0 },
     { "fullscreen",   "Fullscreen",       C_YESNO,        0, 1 },
     { "speaker",      "Speaker speech",   C_SPEAKER,      0, 0 },
@@ -149,13 +154,15 @@ static const setting_def DEFS[] = {
     { "map-marker-outline", "Map marker outline", C_MARK_OUTLINE, 0, 1 },     /* Remastered (R104): the triangle's dark outline in game pixels; applied at once */
     { "map-marker-outline-colour", "Map outline colour", C_MARK_OUTLINE_RGB, 0, 1 },     /* Remastered (R104): RRGGBB, any hex from the file or command line; black by default; applied at once */
     { "remaster-view", "Remastered view", C_VIEW,         0, 1 },     /* Remastered: wide (fills a wide window) or 4:3 (the original's framing); applied at once */
-    { "cockpit-overlay", "Extended cockpit", C_YESNO,    1, 1 },     /* widescreen Remastered: overlay/extended_cockpit.png when the front cockpit is shown; applied at once */
+    { "extended-cockpit", "Extended cockpit", C_YESNO,     1, 1 },     /* Remastered: the side views' artwork continued to a wide window's edges (cockpit_ext.h); on by default; applied at once */
+    { "cockpit-overlay", "Cockpit overlay", C_YESNO,      1, 1 },     /* widescreen Remastered: overlay/extended_cockpit.png when the front cockpit is shown; applied at once */
     { "pick-order", "Far object order", C_PICKORD,    0, 1 },     /* Remastered: exact (the game's own order) or fast (cheaper by about 0.65 ms a frame); applied at once */     /* Remastered: how far the small dark ground dots are drawn; applied at once */
     { "present-scale", "Picture detail",  C_PSCALE,       0, 0 },     /* fine pixels per original pixel; auto fits the display */
     { "present-line-width", "Line width",  C_WIDTH,        0, 0 },
     { "present-age",  "Picture delay",    C_AGE,          0, 0 },
     { "joystick",     "Joystick",         C_JOYSTICK,     0, 0 },     /* the answer to SETUP's joystick question */
     { "key-stick",    "Arrow keys fly",   C_YESNO,        1, 0 },     /* with the joystick on, the arrow keys also move the stick */
+    { "look",         "Look",             C_LOOK,         0, 0 },     /* a control on a look (the right stick): hold, F1 on release; or latch, like the keys (R117) */
     { "pad-deadzone", "Stick dead zone %", C_DEAD,        0, 0 },
     { "pad-fire1",    "Fire 1 button",    C_BUTTON,       0, 0 },     /* the cannon (the game port's first button) */
     { "pad-fire2",    "Fire 2 button",    C_BUTTON,       1, 0 },     /* the weapon */
@@ -186,8 +193,9 @@ const char *settings_description(const char *key)
         { "low-latency", "Starts the next render copy earlier for shorter plan age, using more CPU headroom." },
         { "screen-shake", "Jolts the Remastered picture on aircraft damage, matching the original hardware shake." },
         { "speaker", "RealSound reconstructs digitized speech. PWM reproduces the original speaker pulses." },
-        { "timing", "Selects the emulated CPU timing model. Changing this can affect game behavior and compatibility." },
-        { "ips", "Sets the emulated instruction budget per second. Higher values use more CPU and can affect behavior." },
+        { "era-pc", "Without fixes the game's pace depends on the PC it runs on. Pick a PC of 1991: the 486DX-33 was the best of its day. Modern runs far faster than any PC of the time and changes combat." },
+        { "timing", "Override: the CPU timing model. Anything but dosbox replaces PC of the era and can make the game run too fast or misbehave." },
+        { "ips", "Override: instructions a second. A clock other than 60000000 replaces PC of the era; any clock can make the game run too fast or misbehave." },
         { "crt", "Adds CRT scanlines to the displayed picture. Applied live on the GPU without frame delay." },
         { "crt-scanlines", "Sets scanline gap depth (0 to 100%). Applied live on the GPU." },
         { "crt-lines", "Sets virtual CRT scanline count: 200 matches DOS pixels; 240/400/480 give finer lines for Remastered mode." },
@@ -209,7 +217,7 @@ const char *settings_description(const char *key)
         { "mac-engine", "Plays the Mac's recorded engine (start, running, stop) instead of the DOS engine. Its pitch does not follow the airspeed as the DOS engine does. Only when effects come from the Mac." },
         { "roland", "Munt plays MT-32 music using your ROMs. Windows sends MIDI to a device. Off disables Roland output." },
         { "adlib-effects", "Plays AdLib effects beside Roland music, using a separate copy of the original AdLib driver." },
-        { "sim-hz", "Chooses simulation updates per second. This changes the game's update cadence, not the monitor refresh rate." },
+        { "sim-hz", "Override: simulation updates per second with real-time fixes on. Changes the game's update cadence, not the monitor refresh rate." },
         { "master-volume", "Adjust overall game volume from 0 (mute) to 100 (original DOSBox level). Changes take effect immediately." },
         { "music-volume", "Adjust music from 0 (mute) to 100 (original level). Changes take effect immediately." },
         { "effects-volume", "Adjust effects from 0 (mute) to 100 (original level). Changes take effect immediately." },
@@ -218,7 +226,7 @@ const char *settings_description(const char *key)
         { "roland-volume", "Everything the Roland plays. 100 is balanced with the other sources; above it, loud music can distort. Immediate." },
         { "adlib-volume", "Everything the AdLib plays. 100 is balanced with the other sources; above it, loud sounds can distort. Immediate." },
         { "speaker-volume", "Everything the PC speaker plays, with Roland the radio calls. 100 is balanced; up to 200 is louder. Immediate." },
-        { "adlib-speech", "DAC plays digitized speech at Sound Blaster loudness. OPL keeps the original AdLib method, which is much quieter." },
+        { "adlib-speech", "DAC plays the digitized speech cleanly at Sound Blaster loudness. DAC-LEVELS plays it as loud with the AdLib driver's coarse levels, which hiss. OPL keeps the original AdLib method, which is much quieter." },
         { "opl", "Chooses the AdLib synthesizer. DBOPL is faster; Nuked favors chip emulation accuracy." },
         { "no-aspect", "Stretches the original pixels without correcting their intended 4:3 display shape." },
         { "draw-distance", "Remastered only: how far scenery is drawn. Each step draws far objects one scale coarser, four times farther, so buildings stop popping in: Near (default, almost free), Far, Maximum (whole map). Original keeps the game's reach." },
@@ -231,6 +239,7 @@ const char *settings_description(const char *key)
         { "map-marker-outline-colour", "Remastered only: the outline's colour as RRGGBB hex, black (000000) by default. Any hex works in the settings file; the nearest of the game's colours is drawn." },
         { "map-marker-angle", "Remastered only: the angle at the nose of your aircraft's triangle on the cockpit map, in degrees. Smaller is thinner; 40 is closest to the original's marker." },
         { "remaster-view", "Remastered only: Wide fills a wide window with a wider view of the world; 4:3 keeps the original's framing, with black bars at the sides. Both redraw the picture without the original's road and coastline jitter." },
+        { "extended-cockpit", "Remastered only: in a wide window the cockpit's left, right and rear views reach the edges of the picture. No keeps their original 4:3 artwork in the middle." },
         { "cockpit-overlay", "Widescreen Remastered only: draws overlay/extended_cockpit.png beside the 4:3 cockpit when looking forward from the cockpit. Ctrl+Alt+O also switches this immediately." },
         { "dot-distance", "Remastered only: how far the small dark dots that add detail to plain ground are drawn. Original keeps the game's reach; each step reaches one scale coarser, up to Maximum. Far lights and buildings follow Draw distance." },
         { "present-scale", "How many times finer than the original 320 x 200. Its pixels are 1.2 times as tall as wide, so 9 draws 1800 lines that fill 2160 (the p number shown). Wide view adds the sides. Auto fits the display height." },
@@ -238,12 +247,13 @@ const char *settings_description(const char *key)
         { "present-age", "Interpolate gives smooth motion with some delay. Extrapolate predicts ahead and can overshoot sudden changes." },
         { "joystick", "Tells the game a joystick is there. Auto says yes when a controller is connected at startup." },
         { "key-stick", "With a joystick on, the game ignores the arrow keys. Yes lets them move the stick as well." },
+        { "look", "HOLD looks ahead, back, left or right while a control (the right stick) is held, then back to the cockpit. LATCH stays, like the keys." },
         { "pad-deadzone", "Ignores small stick movements near the center to prevent unwanted drift." },
         { "pad-fire1", "Chooses the controller button used for the game's first trigger, normally the cannon." },
         { "pad-fire2", "Chooses the controller button used for the game's second trigger, normally the selected weapon." },
         { "pad-invert-x", "Reverses the controller stick's left and right directions." },
         { "pad-invert-y", "Reverses the controller stick's forward and backward directions." },
-        { "engine", "Recomp runs the game faster. Interp is a slower alternative for diagnosing compatibility problems." },
+        { "engine", "Override: recomp runs the game faster. Interp is a slower alternative for diagnosing compatibility problems." },
         { "data", "Folder containing your original DOS game files. Clear to use the normal game-folder search." },
         { "mt32-roms", "Folder containing your MT-32 ROM files for Munt's Roland music output." },
         { "mac-sounds", "Folder of Mac recordings: the setup wizard imports them from your own Macintosh copy of the game." },
@@ -284,7 +294,7 @@ static int fix_height(const settings_state *s, int index)
 int settings_group(const char *key)
 {
     static const char *const audio[] = { "sound", "music-source", "sound-source", "mac-only-sounds", "mac-engine", "roland", "adlib-effects", "speaker", "adlib-speech", "opl", "master-volume", "music-volume", "effects-volume", "speech-volume", "mac-volume", "roland-volume", "adlib-volume", "speaker-volume", NULL };
-    static const char *const video[] = { "presentation", "scale", "fullscreen", "no-aspect", "remaster-view", "cockpit-overlay", "present-scale", "present-line-width", "present-age", "vsync", "low-latency", "screen-shake", "high-refresh", NULL };
+    static const char *const video[] = { "presentation", "scale", "fullscreen", "no-aspect", "remaster-view", "extended-cockpit", "cockpit-overlay", "present-scale", "present-line-width", "present-age", "vsync", "low-latency", "screen-shake", "high-refresh", NULL };
     static const char *const filters[] = { "crt", "crt-scanlines", "crt-lines", "crt-beam", "crt-mask", "crt-mask-type", "crt-brightness", "crt-glow", "crt-curve", "colourblind", NULL };
     static const char *const world[] = { "draw-distance", "dot-distance", "model-detail", "far-light-size", "pick-order", "map-marker", "map-marker-size", "map-marker-angle", "map-marker-outline", "map-marker-outline-colour", NULL };
     static const char *const text[] = { "subtitles", "subtitle-size", "subtitle-position", "screenshot-note", NULL };
@@ -293,7 +303,7 @@ int settings_group(const char *key)
     for (int i = 0; world[i]; ++i) if (!strcmp(key, world[i])) return SETTINGS_WORLD;
     for (int i = 0; text[i]; ++i) if (!strcmp(key, text[i])) return SETTINGS_TEXT;
     static const char *const advanced[] = { "timing", "ips", "sim-hz", "engine", NULL };
-    static const char *const controls[] = { "joystick", "key-stick", "pad-deadzone", "pad-fire1", "pad-fire2", "pad-invert-x", "pad-invert-y", NULL };
+    static const char *const controls[] = { "joystick", "key-stick", "look", "pad-deadzone", "pad-fire1", "pad-fire2", "pad-invert-x", "pad-invert-y", NULL };
     for (int i = 0; controls[i]; ++i) if (!strcmp(key, controls[i])) return SETTINGS_CONTROLS;
     for (int i = 0; audio[i]; ++i) if (!strcmp(key, audio[i])) return SETTINGS_AUDIO;
     for (int i = 0; advanced[i]; ++i) if (!strcmp(key, advanced[i])) return SETTINGS_ADVANCED;
@@ -314,6 +324,16 @@ static int row_hidden(const settings_state *s, int i)
     if (!strcmp(k, "crt-mask-type")) return value_is(s, "crt-mask", "no");
     return 0;
 }
+
+/* R115: PC of the era is greyed out while the fixes hold the pace (D1REAL on: Recommended, or Custom with D1REAL picked). */
+static int era_locked(const settings_state *s)
+{
+    if (value_is(s, "fixes", "recommended")) return 1;
+    if (!value_is(s, "fixes", "custom")) return 0;
+    for (int i = 0; i < s->pick_count; ++i) if (!strcmp(s->pick_id[i], "D1REAL")) return s->pick_on[i];
+    return 0;
+}
+static const char ERA_LOCKED_HELP[] = "Not used now: the fixes keep the game at real time on any PC. It applies with Fixes set to Original, or Custom without D1REAL.";
 
 int settings_menu_rows(const settings_state *s, int *rows, int capacity)
 {
@@ -614,6 +634,7 @@ int settings_key_event(settings_state *s, settings_key k)
     case SKEY_UP: at = (at + count - 1) % count; s->cursor = rows[at]; break;
     case SKEY_DOWN: at = (at + 1) % count; s->cursor = rows[at]; break;
     case SKEY_LEFT: case SKEY_RIGHT:
+        if (s->cursor < NDEFS && !strcmp(DEFS[s->cursor].key, "era-pc") && era_locked(s)) break;   /* greyed: the help says why */
         if (s->cursor < NDEFS) {
             const int n = count_of(&DEFS[s->cursor]);
             if(s->custom[s->cursor][0]) {s->custom[s->cursor][0]=0;s->value[s->cursor]=k==SKEY_RIGHT ? 0 : n-1;}
@@ -689,7 +710,7 @@ char *settings_apply(const settings_state *s, const char *ini_text)
     memcpy(text, ini_text ? ini_text : "", strlen(ini_text ? ini_text : "") + 1);
     if (s->reset_all) {
         const char *keys[] = { "fix", "remap", "pad-keys", "joy-stick-x", "joy-stick-y", "joy-throttle", "joy-fire1", "joy-fire2",
-                               "joy-keys", "joy-switches", NULL };
+                               "joy-keys", "joy-keys-version", "joy-switches", NULL };
         for (int i = 0; keys[i]; ++i) {
             char *next = config_set(text, keys[i], NULL);
             free(text); if (!next) return NULL; text = next;
@@ -864,11 +885,12 @@ void settings_render(const settings_state *s, uint32_t *px, int w, int h)
         put_text(px, w, h, x0 + 16, y0 + ph - 22, "Enter: toggle   Esc: back (restart needed)", 0xFF909090u);
         return;
     }
-    put_text(px, w, h, x0 + 16, y0 + 10, s->page == SETTINGS_VIDEO ? "DISPLAY" : s->page == SETTINGS_FILTERS ? "PICTURE FILTERS" : s->page == SETTINGS_WORLD ? "WORLD DETAIL" : s->page == SETTINGS_TEXT ? "TEXT AND MESSAGES" : s->page == SETTINGS_AUDIO ? "AUDIO SETTINGS" : s->page == SETTINGS_ADVANCED ? "ADVANCED SETTINGS" : s->page == SETTINGS_CONTROLS ? "CONTROLS" : "SETTINGS", 0xFFFFFFFFu);
+    put_text(px, w, h, x0 + 16, y0 + 10, s->page == SETTINGS_VIDEO ? "DISPLAY" : s->page == SETTINGS_FILTERS ? "PICTURE FILTERS" : s->page == SETTINGS_WORLD ? "WORLD DETAIL" : s->page == SETTINGS_TEXT ? "TEXT AND MESSAGES" : s->page == SETTINGS_AUDIO ? "AUDIO SETTINGS" : s->page == SETTINGS_ADVANCED ? "ADVANCED: OVERRIDES, MAY BREAK THINGS" : s->page == SETTINGS_CONTROLS ? "CONTROLS" : "SETTINGS", 0xFFFFFFFFu);
     for (int row = s->top; row < s->top + shown && row < total; row++) {
         const int i = rows[row];
         const int y = y0 + 34 + (row - s->top) * 20, on = i == s->cursor;
-        const uint32_t color = on ? 0xFFFFE060u : 0xFFD0D0D0u;
+        const int grey = i < NDEFS && !strcmp(DEFS[i].key, "era-pc") && era_locked(s);
+        const uint32_t color = grey ? (on ? 0xFFA09060u : 0xFF707070u) : on ? 0xFFFFE060u : 0xFFD0D0D0u;
         if (on) put_text(px, w, h, x0 + 12, y, ">", color);
         if (i < NDEFS) {
             char v[64];
@@ -883,7 +905,7 @@ void settings_render(const settings_state *s, uint32_t *px, int w, int h)
                 else snprintf(v, sizeof v, "< %dx, %dp >", n, 240 * n);
             } else snprintf(v, sizeof v, "< %s >", val);
             put_text(px, w, h, x0 + 30, y, DEFS[i].label, color);
-            put_text(px, w, h, x0 + 200, y, v, s->custom[i][0] || s->value[i] != DEFS[i].def ? 0xFF60B0FFu : color);
+            put_text(px, w, h, x0 + 200, y, v, !grey && (s->custom[i][0] || s->value[i] != DEFS[i].def) ? 0xFF60B0FFu : color);
             if (!DEFS[i].live && changed(s,i)) put_text(px, w, h, x0 + 370, y, "*", 0xFF60E060u);
         } else put_text(px, w, h, x0 + 30, y, i == NDEFS ? "Save" : i == NDEFS + 1 ? "Watch last flight" :
                   i == NDEFS + 4 ? "Choose fixes..." : i == NDEFS + 5 ? "Watch a flight..." : i == NDEFS + 6 ? "Folders..." : i == NDEFS + 10 ? "Advanced..." : i == NDEFS + 11 ? "Audio..." :
@@ -900,7 +922,7 @@ void settings_render(const settings_state *s, uint32_t *px, int w, int h)
     }
     if (s->top > 0) put_text(px, w, h, x0 + pw - 40, y0 + 10, "^", 0xFF909090u);
     if (s->top + shown < total) put_text(px, w, h, x0 + pw - 24, y0 + 10, "v", 0xFF909090u);
-    put_wrapped(px, w, h, x0 + 16, y0 + ph - 40 - HELP_LINES * 16, s->cursor < NDEFS ? settings_description(DEFS[s->cursor].key) : action_help(s->cursor - NDEFS), 46, HELP_LINES, 0xFFB0B0B0u);
+    put_wrapped(px, w, h, x0 + 16, y0 + ph - 40 - HELP_LINES * 16, s->cursor < NDEFS ? (!strcmp(DEFS[s->cursor].key, "era-pc") && era_locked(s) ? ERA_LOCKED_HELP : settings_description(DEFS[s->cursor].key)) : action_help(s->cursor - NDEFS), 46, HELP_LINES, 0xFFB0B0B0u);
     const int fy = y0 + ph - 38;
     if (s->bind_target) {
         static const char *const ask[SETTINGS_BINDS] = { "Move the stick right", "Pull the stick back", "Push the throttle forward",

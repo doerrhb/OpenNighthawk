@@ -17,7 +17,7 @@ Valid launch values outside the presets remain visible and are preserved until
 you deliberately choose a preset or reset defaults.
 
 Audio Settings groups the DOS sound driver, music/effects sources, Roland
-output, speaker speech, AdLib speech and AdLib emulation. AdLib speech (R103) plays the AdLib driver's digitised speech as a Sound Blaster DAC would (`dac`, the default) or by the original, much quieter OPL method (`opl`; `--adlib-speech`). Music from and Effects from choose which version's sound plays: the best available (default), the Macintosh recordings the setup wizard imported from your own Mac copy, or the DOS drivers (`--music-source`, `--sound-source`). With effects from the Mac, Mac-only sounds (off by default, the owner's choice of 16 Dec, `mac-only-sounds`) plays the Mac's recordings at the moments where DOS is silent: the hangar door as each flight opens (324), countermeasures empty (307), the pause opening and closing (325), and the Transfer Request's approval (325, the Mac's APPROVED stamp, where DOS signs). Mac engine (off by default, the owner's choice of 16 Dec, `mac-engine`) plays the Mac's engine, its start (311), a steady loop (500) and its stop (312), in place of the DOS engine; the Mac's loop keeps one pitch, where the DOS engine follows the airspeed. Both apply at once; with Mac engine turned off in flight the DOS engine returns at its next start (after a pause, for one).
+output, speaker speech, AdLib speech and AdLib emulation. AdLib speech (R103) plays the AdLib driver's digitised speech as a Sound Blaster DAC would, from the sample bytes the driver reads (`dac`, the default; R118), from the coarse levels the driver turns them into, which hiss (`dac-levels`, the default before 19 Dec), or by the original, much quieter OPL method (`opl`; `--adlib-speech`). Fix D107 (on with the other fixes) plays the DAC speech at the PC speaker driver's pitch. Music from and Effects from choose which version's sound plays: the best available (default), the Macintosh recordings the setup wizard imported from your own Mac copy, or the DOS drivers (`--music-source`, `--sound-source`). With effects from the Mac, Mac-only sounds (off by default, the owner's choice of 16 Dec, `mac-only-sounds`) plays the Mac's recordings at the moments where DOS is silent: the hangar door as each flight opens (324), countermeasures empty (307), the pause opening and closing (325), and the Transfer Request's approval (325, the Mac's APPROVED stamp, where DOS signs). Mac engine (off by default, the owner's choice of 16 Dec, `mac-engine`) plays the Mac's engine, its start (311), a steady loop (500) and its stop (312), in place of the DOS engine; the Mac's loop keeps one pitch, where the DOS engine follows the airspeed. Both apply at once; with Mac engine turned off in flight the DOS engine returns at its next start (after a pause, for one).
 
 Music volume, Effects volume and Speech volume change immediately. Each ranges from
 0 (mute) to 100 (original level, the default). Muting leaves playback running.
@@ -34,11 +34,25 @@ The same names with a leading `--` work
 on the command line. Roland uses MIDI expression, so the response depends on
 the synthesizer and existing reverb can decay after a change.
 
-Advanced Settings contains machine timing, the instruction budget, simulation
-steps per second and the CPU engine. These can affect game behavior.
+PC of the era (main page, R115, 18 Dec 2026) sets the game's pace while no fix holds it: Fixes Original, or
+Custom without D1REAL. The original paces its world by how fast the PC draws, so a modern machine plays it faster
+than any PC of 1991 and changes combat. The choices are 386DX-25 (a typical 1991 buyer's), 386DX-33, 386DX-40,
+486SX-25, 486DX-33 (the default, the best of its day) and Modern (the Advanced clock, 60 million). Each is a clock
+of this machine tuned to 86Box's processor in the same low flight (4.15, 5.4, 5.8, 6.55 and 7.85 million;
+[speed-sweep.md](speed-sweep.md#a-busier-scene-19-december-2026)).
+With Recommended, or Custom with D1REAL, the row is greyed out and its help says why: the fixes keep real time on
+any PC. A settings file from before 18 Dec without the key gets a one-time offer at launch (486DX-33 or keep modern
+speed), saved either way; a hidden test run never asks. The setup wizard asks only "How do you want to play?"
+(Recommended or Original) and saves 486DX-33; scripted setup takes `-PlayStyle original`.
+
+Advanced Settings ("overrides, may break things") contains machine timing, the instruction budget, simulation
+steps per second and the CPU engine. These can affect game behavior. A timing model other than dosbox, or a clock
+other than 60 million, replaces PC of the era.
 
 Controls holds Joystick (SETUP's joystick answer: auto says yes when a controller
-is connected), Arrow keys fly, the gamepad's dead zone, fire buttons and
+is connected), Arrow keys fly, Look (hold: a control on a look, such as the
+gamepad's right stick, looks while held, then back to the cockpit; latch: the
+view stays, as with the keys), the gamepad's dead zone, fire buttons and
 inversion, and the press-to-bind rows: stick left/right and forward/back, the
 throttle lever, Fire 1 and 2, the gear, flaps and brake switches, Control as a
 key, and Clear joystick bindings. A row waits for you to move or press the
@@ -95,6 +109,8 @@ Model detail (Remastered only, applied at once): Full (default) draws every buil
 Remastered view (Remastered only, applied at once): Wide (default) fills a wide window with a wider view of the world, the game's own picture
 (HUD, cockpit) staying at its size in the middle. 4:3 keeps the original's framing: the same Remastered redraw, without the original's road and
 coastline jitter, at 4:3 with black bars at the sides of a wide window. In a 4:3 window both settings give the same picture.
+Extended cockpit (yes by default) continues the cockpit's left, right and rear views to the edges of a wide window; no keeps
+their 4:3 artwork in the middle.
 
 Remastered draws the 3-D world at the window's own size, whatever its shape: 3840 x 2160, 3440 x 1440, 2560 x 1600, 1920 x 1080 (R107), with
 the GPU renderer or without it. The cockpit, HUD and text are the game's own picture, redrawn at Picture detail and stretched, because the game's

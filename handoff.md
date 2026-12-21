@@ -1,47 +1,58 @@
 # Handoff
 
-## Current state, 15 December 2026 (read first)
+## Current state, 21 December 2026 (read first)
 
 **Limit this file to 10,000 characters** (`py tools/progress.py --title` warns). This section is the only current one: replace it, do not
-stack another above it. Older text stays in git: `git log -p -- handoff.md docs/archive`.
+stack another above it.
 
-Keep each [owner issue](docs/owner-issues.md) until the owner agrees to close it. Timings: [compositor audit](docs/gpu-compositor.md) "Step 4".
+Keep each [owner issue](docs/owner-issues.md) until the owner agrees to close it. **Phase 2 is complete** (P1, P2v4 100.00%;
+`docs/p2v4-failures.tsv`); a fixture-only matched byte needs a reason in `docs/reference-reviewed.tsv`.
 
-**Phase 2 is complete.** P1 and P2v4 are 100.00% (`docs/p2v4-failures.tsv`). A fixture-only matched byte needs a reason in
-`docs/reference-reviewed.tsv`. After any change to matched code, refresh the census before trusting `--title`.
+**R121 extended cockpit (21 Dec):** side views reach a wide window's edges, option `extended-cockpit`, default on; `docs/presentation.md`; pictures `ONShots/20261221-002727-*`.
 
-**Released** `v2026.12.17` (`c01869e1`; gate `macsnd1216` GATE-PASS, `verify_flights` as reviewed, ZIP set up through `prepare.cmd` with and without inputs). Earlier releases: `git log -p -- handoff.md`.
+**Released** `v2026.12.21` (`ecfca605`): R121. `v2026.12.20-2`: R119, R120. `v2026.12.20` (`a2beb721`): 0 hitches at 4K/60 on all eight flights, twice (`hitch1219/hitch6.py`, max power).
+4K/120 never seen on a 120 Hz display; High-refresh Off ([plan](docs/r101-120-plan.md)).
 
-**R101 4K/60 (prior pass, 12–13 Dec).** Alternating GPU buffers at 60 Hz vsync passed [all eight flights](docs/gpu-compositor.md#alternating-gpu-buffers) visibly (`F117_ROTATE_BUFFERS=0` restores previous). `F117_OVERLAP_COPY=1` stays opt-in after [16 normal/4-core runs](docs/frame-benchmark.md#secret-and-long2-normal-vs-reduced-cpu-decision-13-dec-2026). VSync, Low-latency copy and Screen shake are in Video settings (`1b063eba`).
+**D105 now covers 21 parking spots in five theatres** (18 Dec, gate `d105b`: everything passed except host `hangar-lights-and-flags`,
+cream 70% against 75%, in a flight whose fix header has no D105; rerun alone it passed 12/12, `private/step6/d105b/host2.txt`). `docs/bugs.md#d105`, R111/R112.
+Static audit `private/audit105.c` (DS 37BC). Staging camera `private/a105/cam.c` (render copy only).
 
-**R101 4K/120** The 13 Dec baseline lacked gpu_hw_far_vs.dxil. The display is 4K/60 only. Off/Auto/On is in Video and needs restart. Auto uses Remastered GPU above 65 Hz or VSync off.
+**Shelter jets centred (18 Dec, owner approved 01:42):** D105's 14 shelter spots (KU 4, ME 3, PG 7) move 2 cells east onto the
+shelter's centre line with heading 0 (nose out); `private/a105/shelter.c` finds no cut. Pictures: `ONShots/20261218-131806-shelter-jets-centred-before-after` (14; `private/a105/stage.py`, `ONLY=X` one spot).
+Nine routes off/on (`D:/F117A-Scratch-Files/shcmp`): saves identical.
+Gate `shelter` passed; verify_flights all as reviewed.
 
-**New in `v2026.12.17`:** R107 true resolution always, sound audit + source sliders, D104, Mac-only sounds and Mac engine (both off), the library (`library.cmd`) and RecompLauncher Mac/MT-32 add-ons with `keeps_copy`.
+**19 Dec:** R117, D105 kill test done. 86Box fixed (ROM folder was empty: junction). Era
+clocks retuned to a low flight: 4.15/5.4/5.8/6.55/7.85 M. D105 scored: kill logged the same; no position in the score.
 
-**4K/120** ([plan and table](docs/r101-120-plan.md)): hidden sweep `r101-120-sweep1215h` on an idle PC: `165–241 fps`, `0.0 ms` lost on all eight; hitches `0` on seven, airair `1` (10.70 ms), then `0` in four repeats. Not shown on a 120 Hz display (the owner's is 4K/60). High-refresh stays Off by default. **Next:** a run on a 120 Hz display.
+**D106 (18 Dec): the second shadow above parked jets is fixed** (R114, `docs/bugs.md#d106`). VGAME 983E draws flat model 4 at
+ground height under every aircraft (call BB0D from 9CA5) but draws a parked jet 16 lower, so the sheet slices it above the wings;
+edge-on from the cockpit. D106 is an override at the BB0D entry (only for return 9CA8, model 4) that returns when the drawn jet
+is below the sheet. A first hook at 9C68, mid-routine, missed the render copies: hook routine entries. Pictures:
+`ONShots/20261218-034000-d106-parked-jet-shadow-before-after` (`private/a105/stage.py`, env `ALT`, `EXTRA`, output on D:
+`a105-stage`). Nine routes off/on (`D:/F117A-Scratch-Files/d106cmp2`): saves identical; four theatres differ by drawing time.
+Gate `d106`: all passed but host `hangar-lights-and-flags` (71%, also in d105b): a measuring fault from 8bc79c06 (16:9 shots squashed
+by nearest pixel); `tools/host_acceptance.py` now measures in the shot's own pixels, rerun 12/12 (`private/step6/d106-host3.txt`).
 
-**Hardware-path changes:** the guards pin that path off, so also run `pixcmp.py` (2,553 pictures, 0 differ on 15 Dec). Time with `F117_COLLECT_SYNC=0`. R106 owner approved (`baseline[-farair]-r106` in `tools/renderer_bench/README.md`).
+**Owner waiting on:**
+1. **R113 true blend DONE** (18 Dec, `F117_SPRITE_BLEND`, on): blast and puff pictures cross-fade in every view; `F117_FINE_CHECK` within 1.3-2.5 px (R102).
+2. **Overlaps:** all 17 kinds pictured 19 Dec; the PG bridge/pad (`13F`/`128` x96) fixed by D108 (`private/bridge/bridge.c` audits every bridge); the rest are hills and town blocks, kept.
+3. **Ships and vehicles never move** (R116, 18 Dec).
+4. **R113 dusk fade** (20 Dec, `src/present/palette_fade.c`, `F117_DUSK_FADE`, the gate pins it off; composites pin one fade): leads each step (lands on the step); owner "looks good". Bay doors and puffs approved 19 Dec.
 
-**Measuring traps:** a replay's pictures before "replay seek done" are inline copies (copy ahead off): airair's "1.13% late" were all
-there (airair's seek ends at 5.4 G, long2's 10.8 G, secret's 8.1 G). Test exes need every `*.dxil` beside them; a run's first 2 s differ
-run to run; compare two runs of each build, alternating; fingerprints (`fp.sh`) only from sequential runs; never `start /wait` from Git Bash;
-ask before any visible run (screensaver off); no game runs during a gate.
+**Open reviews:** S8, R94, R95, R97, R98, R113. Hardware changes need `pixcmp.py`.
 
-**R107 true 4K (top priority).** Always on since 16 Dec (owner: no option; [how, checks](docs/gpu-compositor.md#the-displays-own-size-16-december-2026)). Earlier 4K = 3840 x 1800. Full screen 60 on all eight flights.
+**Measuring traps:** pictures before "replay seek done" are inline copies; test exes need every `*.dxil`; never `start /wait` from Git Bash; ask before any visible run; no game runs during a gate.
 
-**Sound balance (S8):** source sliders, built 16 Dec; needs the owner's ear.
+**Baselines.** `dd47aec12ff0547b` is the required hash at 4.8 G (`guards.sh statehash`). Gate: `private/step6/gate.sh NAME` (26 min;
+latest `extcockpit2`). Adding a fix override changes generated code: regenerate (`D:/F117A-Scratch-Files/r108/regen.py`) before building.
+Run bash scripts with `C:/Program Files/Git/bin/bash.exe` (never WSL). Temp files: `D:/F117A-Scratch-Files/tmp` (owner).
 
-**Reviews.** R93 and R104 approved. R102 dot swap approved, projected strokes corrected, 63/63 routes exact. R103 DAC speech +12.53 dB over engine, GOG SB Pro 2 +11.87. Keep gain. R94 awaits hardware, R95 reporter confirmation, R97 owner check and R98 listening on real hardware.
-
-**Baselines.** `dd47aec12ff0547b` is the required hash at 4.8 G (`guards.sh statehash`). Source `private/step6/gate_env.sh`
-(`+ F117_FLAT_UNSCALE=0` against older baselines) before guard checks. Gate: `private/step6/gate.sh NAME` (about 27 min; latest
-`snd1216a`, 16 Dec). Run bash scripts with `C:/Program Files/Git/bin/bash.exe` (never WSL).
-
-**Hardware drawing is the default** (owner, 3 Dec); `F117_HW_RASTER=0` turns it off and the guards pin it off (exact compositor).
-Copy ahead is the default (`F117_COPY_AHEAD=0` off). **Renderer evidence** (`docs/renderer-audit.md`): replay each flight with its own
+**Hardware drawing is the default**; `F117_HW_RASTER=0` turns it off and the guards pin it off (exact compositor).
+60 Hz: no copy ahead, one frame in flight; hitches = GPU power mode. **Renderer evidence** (`docs/renderer-audit.md`): replay each flight with its own
 sound setup, and take the Original's picture before blaming Remastered: `D:/F117A-Scratch-Files/partb1203/o2.sh FLIGHT CLOCK original|enhanced|remastered TAG`.
 
-**Staging a view:** merge key records into a copy of `input.log` (Shift+F2: `K <clock> 2A`, `3C`, `BC`, `AA`), or `F117_POKE=CLOCK:43B86:8400` (long2 chase view).
+**Staging a view:** key records in a copy of `input.log` (Shift+F2: `K <clock> 2A`...), or `F117_POKE=CLOCK:ADDR:HEX,ADDR:HEX`.
 
 **The eight test flights** (`private/partb/flicker/scan.sh` has clocks; `proftime8.py` has seeks and ends):
 
@@ -75,7 +86,7 @@ Scoring decisions with dates are in [docs/progress.md](docs/progress.md); this i
   Keep all original graphics; no vector replacements.
 - **Phase 3 features are off or inert unless asked for:** `--crt`, `--subtitles`, `--sound`, `--remap`, `pad-*`, `--watch` and the
   settings menu (Ctrl+Alt+S) change nothing in the game's logic.
-- **Normal play:** 15 Hz / 60 MIPS, all 35 normal-play fixes on. `--fix QUIZ` adds the opt-in. Parity uses `--fix none`.
+- **Normal play:** 15 Hz / 60 MIPS, all 39 normal-play fixes on. `--fix QUIZ` adds the opt-in. Parity uses `--fix none`.
 - **Keep checks intact.** Parallelise independent work. Batch 30–50 routines per gate and keep proof agents out during gates.
 - **No screen takeover, no sound:** emulators run headless, silent and hidden; ask before anything visible.
 - **Fixes to accepted bodies are re-proved and gated before they are committed as accepted.**

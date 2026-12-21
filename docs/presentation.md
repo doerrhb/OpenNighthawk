@@ -30,7 +30,7 @@ measurements so far and the guards are in [gpu-compositor.md](gpu-compositor.md)
   second, or about 67 ms at the default fifteen), plus one display frame for the threaded drawing,
   plus about a third of a step for `rerun`'s smoothed clock.
 - **What never changes.** Original text, sprites and cockpit artwork keep their pixels (each becomes an N x N block);
-  nothing is replaced with new graphics. The finer modes keep the original renderer's quirks: road and coastline
+  nothing is replaced with new graphics. (Remastered in a wide window adds columns beside the three cockpit side views: [extended cockpit](#extended-cockpit-the-side-views-in-a-wide-window).) The finer modes keep the original renderer's quirks: road and coastline
   edges jitter as they do in the original, objects can overlap in the original's whole-object drawing order, and
   lines and dots keep one thickness at any distance. A picture without the jitter or the sort, widescreen and a
   longer draw distance are the Remastered presentation, a new renderer, built in the app and experimental
@@ -168,7 +168,7 @@ is now fixed in the code, one-off logs and dumps, and five menu autotests. The 5
 | Timing meters | `F117_REMASTER_TIMING`, `F117_WORK_METER`, `F117_SETUP_TIMING`, `F117_SETUP_SLOW`, `F117_STAGE2_SLOW`, `F117_GPU_PASS_TIMES`, `F117_GPU_PRESENT_SPLIT`, `F117_RECORD_TIME`, `F117_BEGIN_SPLIT`, `F117_CLASSIFY_SPLIT`, `F117_CLASSIFY_COUNTERS`, `F117_SRC_SPLIT`, `F117_STAGE2_PAIR_TIMING`, `F117_RERUN_STEP_DIAG`, `F117_PROFILE_SLOW`, `F117_FAR_SLOW=MS` (one line per render copy whose far scenery took over MS, with the split and why the batch declined picks), `F117_SORT_PROBE` |
 | Traces | `F117R_TRACE_KEYS`, `F117R_TRACE_PIT`, `F117R_TRACE_VGA`, `F117R_T386_MEM`, `F117R_COVERAGE`, `F117_MIDI_LOG=FILE`, `F117_STAGE2_EVENTS=CLOCK`, `F117_REMASTER_PLACEMENT_LOG_FROM` |
 | Used by the renderer gate and replay scripts | `F117_TAB_SHOT_AT`, `F117_SHOT_PNG`, `F117_REPLAY_OUT_FROM`, `F117_REPLAY_OUT_UNTIL`, `F117_STAGE2_SLICE_ADAPT` |
-| Staging and tuning | `F117_OWN_SIZE=0` (the canvas stretched to the window instead of the picture at the display's own size; the guards' setting), `F117_COPY_AHEAD=0` (turns off the copy ahead, on by default since 10 Dec: the render copy of the next picture on its own thread, the picture shown one pass later; `F117_COPY_AHEAD_LOG=1` times it), `F117_SETUP_THREADS` (the GPU setup's pool, default half the logical cores, at most 8), `F117_NO_FOREGROUND` (the window does not take the foreground at start), `F117_NO_FULLSCREEN_MARK` (the full-screen window is not marked for the taskbar), `F117_FAR_FADE_ALL=0` (game-placed far objects keep the game's own fade), `F117_NATIVE_MULTI=0` (objects of several parts placed by the game), `F117_STAGE_BLAST=X` (an air blast, beside `F117_STAGE_PUFFS`), `F117_PAIR_THREADS` (beside `F117_CHOOSE_THREADS`; default 8 or 4 by core count since 10 Dec), `F117_COLLECT_THREAD=0` (turns off the collector thread, on by default since 10 Dec), `F117_PICK_QSORT=1` (the platform `qsort` for the Exact pick order), `F117_LATE_PICTURE_WAIT=1` (waits for every picture, as before issue #4), `F117_STAGE2_HIT_PROJECTILES=0` (turns off the owner-approved projectiles at a hit) |
+| Staging and tuning | `F117_OWN_SIZE=0` (the canvas stretched to the window instead of the picture at the display's own size; the guards' setting), `F117_COPY_AHEAD=1` or `=0` (forces the copy ahead on or off; since 19 Dec it is off at 60 Hz and on with High-refresh, on always 10 to 19 Dec: the render copy of the next picture on its own thread, the picture shown one pass later; `F117_COPY_AHEAD_LOG=1` times it), `F117_SETUP_THREADS` (the GPU setup's pool, default half the logical cores, at most 8), `F117_NO_FOREGROUND` (the window does not take the foreground at start), `F117_NO_FULLSCREEN_MARK` (the full-screen window is not marked for the taskbar), `F117_FAR_FADE_ALL=0` (game-placed far objects keep the game's own fade), `F117_NATIVE_MULTI=0` (objects of several parts placed by the game), `F117_STAGE_BLAST=X` (an air blast, beside `F117_STAGE_PUFFS`), `F117_PAIR_THREADS` (beside `F117_CHOOSE_THREADS`; default 8 or 4 by core count since 10 Dec), `F117_COLLECT_THREAD=0` (turns off the collector thread, on by default since 10 Dec), `F117_PICK_QSORT=1` (the platform `qsort` for the Exact pick order), `F117_LATE_PICTURE_WAIT=1` (waits for every picture, as before issue #4), `F117_STAGE2_HIT_PROJECTILES=0` (turns off the owner-approved projectiles at a hit) |
 | Internal | `F117_SETTINGS_CHILD` (the app sets it for its own settings process) |
 | Opt-in experiment, not adopted | `F117_STEPA` with `F117_GPU_HUD`: the HUD strokes drawn on the GPU. Pixel-identical, but slower on the late flight (26 November). It stays because removing it reaches into the GPU stroke shader |
 
@@ -649,6 +649,24 @@ unmodified drawing code.
   half a turn at every step while the model barely moves. Each angle moved by its own shortest difference would twist the
   model half a turn about the vertical between two steps, so the later attitude is taken in whichever spelling is
   nearer the earlier one (`nudge_att`).
+- Also nudged (R108, 17 December 2026): the scene's two animation angles `C078` and `C07A` (words 15 and 16 of the object
+  settings table at `C05A`, advanced once a step by `vgame_scene_finish_walk`, D87C; the tower's radar dish turns with word
+  16), so turning parts turn every picture (`F117_NUDGE_ANIM=0` leaves them stepping). The eye is written in whole scene
+  units, and at taxi speed it moves only one or two a step, so the Remastered renderer shifts every model by the part of a
+  unit the nudge rounded away (`rerun_eye_frac`; walk placements through the ring correction, BB0D's models with
+  `64 / 2^shift` scene units a unit). Without it the scenery held for four pictures and then jumped about 4 pixels at 4K
+  (`F117_EYE_FRAC=0` turns it off). Discrete in the game itself: the landing gear's four stages (`C09E`), the weapon bay's
+  three (`9908`), the blast's frames and a smoke puff's size by age, all smoothed in Remastered since R113 (17-18 Dec: gear
+  and doors move every picture, puffs grow, blast and puff pictures true-blend); the blinking lights stay stepped (owner).
+- The time of day (R113, 20 December 2026): in flight the game steps one band of its working palette (DS:104A) one unit
+  toward the day or night table (164A, or 1C4A with [368A]) and sends it to the screen, on a fixed clock (VGAME 4E5F,
+  seconds DS:9912: band 10h-4Fh at 64 modulo 128, 60h-9Fh at 16, A0h-CFh at 32, D0h-FFh at 48 modulo 64; none while
+  [43DC] is set), changing about a quarter of the picture at once. Enhanced and Remastered lead each step: between two
+  steps of a band its colours move from the screen's to what the next step will give, arriving as the game steps, so
+  nothing jumps and every colour lies between two the game shows. Entries the screen does not show as the working
+  palette has them (flashes, 0Dh, 98h-9Fh while the cockpit cuts them, mission start, menus) stay as drawn, and every
+  index match keeps the six-bit palette (`src/present/palette_fade.c`; the GPU's palette buffer holds eight-bit bytes;
+  a composite reads one fade throughout). `F117_DUSK_FADE=0` turns it off; the gate pins it off.
 - The copy runs under its own observer until the frame closes (the phase after its present), with a watchdog of a
   quarter emulated second or 4 million instructions, whichever is more. Its records, from its first phase on, are
   replayed on a's start pages and refined at the chosen scale like any logic frame; the HUD and bands come from the
@@ -972,6 +990,26 @@ ordering trees, vertices, edges and material commands and derives the detail sel
 requests that reach geometry agree with original-byte execution, as do 2,330 camera vertices, 488 plane tests and all
 205 reachable detail variants in controlled fixtures. Material commands are decoded but not rendered; pose
 preparation is not independent. Evidence: `D:/f117-gate/present-v2/scene`.
+
+## Extended cockpit: the side views in a wide window
+
+Remastered only (Original and Enhanced are 4:3). `--extended-cockpit yes|no` (`extended-cockpit` in the menu and `f117a.ini`;
+default yes; applied at once). The views to the left, right and rear are drawn over `256LEFT.PIC`, `256RIGHT.PIC` and
+`256REAR.PIC`, 320 columns each, so in a wide window the cockpit ended at the 4:3 picture's sides. The owner drew the columns
+beyond: 194 on one side of the left and right views, 126 on each side of the rear one.
+
+- **Placement.** Full height; the left view against the canvas's left edge, the right view against its right edge, the rear view
+  in the middle; what does not fit is cut off. The added lines have all left the bottom of the picture at the art's outer edge, so a
+  window wider than the art needs nothing more. The view ahead (`256PIT.PIC`) is unchanged.
+- **Data.** `src/present/cockpit_patch.h` holds the added columns only (run lengths, 5 KB; `tools/make_cockpit_patch.py` makes it
+  from the edited pictures, `tools/extract_pic.py` extracts the originals). The game's own part is decoded from the player's
+  install and checked against a hash; a missing or different file leaves that view as it was, with a line in the log.
+- **How.** `cockpit_ext.c` recognises the view from the finished picture (its cells against the art, not `[C0A6]`, which is several
+  pictures ahead) and gives the replace step a picture and tags as wide as the canvas. No shader changed.
+- **What moves.** The ALTITUDE readout of the left console (VGAME 8181, the rectangle 196,185 30 x 5) is the only instrument the
+  game draws on a side view's art, and moves with it. Pieces of the front panel redrawn as the view changes back are left out.
+  Anything else the game draws stays in the middle, over the scene.
+- `F117_EXTENDED_COCKPIT=0|1` overrides the setting; `F117_COCKPIT_EXT_LOG=1` lists the placement and what else was drawn.
 
 ## Verification
 

@@ -600,6 +600,33 @@ workers remain experiments to benchmark first.
 
 ## Presentation checks
 
+**Pictures from any position and angle** (owner, 18 Dec): replay any recorded
+flight hidden and muted in Enhanced (the game's own drawing) or Remastered with
+`F117_EYE_AT=EAST,NORTH,HEIGHT,HEADING,PITCH,ROLL,VIEW`. EAST and NORTH are
+`[BA3C]` and `[C056]` in scene units (the static audits' x and y; north grows
+with `[C056]`), HEIGHT is `[2DF4]`, angles are degrees (heading 0 north, 90
+east; pitch negative looks down), VIEW is `[C0A6]` in hex. Only the cockpit
+view (VIEW 0 or left out) gives the moved eye's picture: in any other view,
+cockpit off (44h) included, the picture stays the live eye's although the copy
+is moved (traced to the scene's entry, 19 Dec), and the run prints
+`[eye-at] WARNING`; read the log before trusting a shot. To centre something,
+aim at it (heading and pitch from the eye to it): the aimed point lands on the
+gunsight cross, in the window above the panel. Only the throw-away drawing
+copy moves, so the flight replays as recorded; the copy takes the eye again at
+each frame composition, since a copy that starts before the flight step had
+its heading and height recomputed. Take shots with `F117_PRESENT_SHOTS`, `_FROM` and `_COUNT=1`, and
+`F117_SKIP_COMPOSE_BEFORE` at least 50 M instructions before the shot: with
+10 M the first picture was still black. The flight must be in the theatre
+pictured; any place in that theatre draws. A presented replay is paced to
+the guest clock (6 minutes to 3.2 G), so add `--seek SECONDS` (flat out to
+100 M before the shot): 47 s, and the same picture byte for byte (19 Dec).
+Run several in parallel. Scripts: `D:/F117A-Scratch-Files/tmp/outview/run4.sh`
+and `ovjob.sh` (private). Limit (19 Dec): an eye more than about 300,000-450,000
+units east or west of the flying jet gives the live picture again (north and
+south 600,000 worked); in a training mission, Alt+K moves the jet to map
+column 15 first (add the presses to a copy of the input log). For staged effects add
+`F117_STAGE_PUFFS`, `F117_STAGE_BLAST` or `F117_STAGE_BAY`.
+
 **After a presentation-code change**, all headless:
 - `ctest --test-dir build -E func_lockstep -j 8`: the gate's unit-test set.
 - `tools/presentation_check.py --data DIR --baseline-runs DIR/runs --out DIR
@@ -1132,6 +1159,8 @@ walks, indirect exits and COM segment aliases; Windows CI runs them.
 | Held-picture hashing in PC parity | each reference comparison | about one second on the saved capture | decodes only stationary scenes instead of every changing frame; eight regression tests (`tests/test_reference_timing.py`) take 0.13 s |
 | DOSBox-X closed-loop flight (`dosbox_cargo_pilot.py`) | per pilot change | 107 s wall in fast-forward (12 min paced); the same pilot on our machine about 1.5 min | fast-forward (`[cpu] turbo=true`) is the default: `result.json` and `flight.csv` identical to a real-time run. Run it beside the machine's flight |
 | 86Box closed-loop flight (`b86_cargo_pilot.py`) | per pilot change | about 200 s wall in fast-forward (`B86_FAST`) | deterministic (same `flight.csv` twice), so one flight is a verdict |
+| 86Box hangs offscreen (no `frames.csv`, near-zero CPU) | when a traced run produces nothing | one 20 s run on an invisible desktop | Qt's offscreen platform hides modal dialogs. Start the build on a hidden desktop with the normal platform and PrintWindow every top-level window (19 Dec: "No ROMs found", the ROM folder was empty). `D:/86box/app/roms` is now a junction to a full ROM set |
+| Same mission at another clock (era PCs) | before comparing flights across clocks | about 1 min a probe, 7 at once; found in 15 and 5 tries | START seeds from the BIOS tick, which a slower front end reaches later. Move the recording's `time_us` back in whole ticks (54.925 ms) until VGAME's objective, target and position match the 9 M run (`D:/F117A-Scratch-Files/era86-1219/probe`). Scale the pilot's take-off key times by clock / 9 M too |
 | Original-game clock on 86Box (private `D:/f117-gate/default-fixes-20261017/clock86.py`) | evidence on the original's mission clock | 30 emulated seconds settling, then 120 emulated seconds captured; wall time not recorded | `b86_cargo_pilot.B86Machine` offscreen on a copied 386DX33/MS-DOS 5 profile; mission time, S, compression and frame counter against 86Box's TSC clock, no flight input or fix, START's mission seed staged by the front-end harness. Reuse `loop.state` for analysis instead of rerunning the VM when an analysis guard is wrong. Result: [speed-sweep.md](speed-sweep.md#original-game-clock-on-86box-17-october-2026) |
 | Machine-behaviour probe (`fidelity_all.py`) | after a machine-model change | about 2 min with a saved 86Box sheet; `--86box-run` adds 4 min | the 86Box sheet changes only with the model, so it is reused |
 | 86Box boot attempts | per BIOS or config change | 2-5 min per capture series | `tools/ref86box/hello_floppy.py` answers "does the BIOS boot" in one run first |

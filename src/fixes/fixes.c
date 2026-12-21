@@ -15,6 +15,7 @@
 #include "x86_sem.h"
 #include "weapon_sweep.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 /* The files the GOG and Steam releases ship (byte-identical): MicroProse's final 473.04 update. */
@@ -491,9 +492,10 @@ static int fix_d2_speech(machine_t *m)
         const uint16_t start = seg_read16(c, cs, (uint16_t)(bx + 2));
         const uint16_t seg = (uint16_t)(seg_read16(c, cs, (uint16_t)(bx + 4)) + base);
         for (uint16_t si = start; si != end; si++) {
-            const uint8_t level = mem_read8(c, phys(cs, (uint16_t)(0x18 + (mem_read8(c, phys(seg, si)) >> 2))));
+            const uint8_t sample = mem_read8(c, phys(seg, si));
+            const uint8_t level = mem_read8(c, phys(cs, (uint16_t)(0x18 + (sample >> 2))));
             n++;
-            ok &= machine_opl_schedule(m, at + n * 150u * ips / pit, 0x43, level, 0);
+            ok &= machine_opl_schedule_src(m, at + n * 150u * ips / pit, 0x43, level, sample);   /* the byte rides along for the host's mix (R118) */
         }
     }
     at += (n + 1) * 150u * ips / pit;
@@ -879,6 +881,132 @@ static int fix_q21_bracket_width(machine_t *m)
     return 1;
 }
 
+/* D105. The parked jets the game puts beside a field's runway end (VGAME
+ * 0x03F3B, in the per-frame world update: the field's position plus 0Ah map
+ * units east and ((field + slot) & 3) * 10h north, on the ground, marked busy so
+ * the approach traffic never takes them) land wherever that offset falls. At
+ * Siconella the nearer of the two stands nose-first inside the control
+ * tower's base (owner, 17 Dec 2026). The fix moves a jet parked on such a spot
+ * clear of the building, in the game's own state (map cell +2/+4 and fine
+ * position +8 to +0Eh of the unit, as the parking code derives it: cell << 5),
+ * so its drawing, shadow and target position move together. The
+ * hook is the world update's entry (0x03ADA), every frame: parking runs later
+ * in that routine, so a jet re-parked when the nearest field changes is moved
+ * on the next frame. Only a unit on the ground, marked parked (+18h bit 1),
+ * exactly on a listed spot, is moved; moved, it is off the spot. */
+/* Conservative horizontal clearances subtract a 61-unit radius around the
+ * parked jet from the distance to the nearest building's bounding box.
+ * Three or four cells east clears the tower bases and the long building.
+ * Shelters (Kuwait, Middle East, Persian Gulf): every listed spot lies on a
+ * shelter's open end, two cells west of its centre line, so a jet there has a
+ * wing through the side wall at most of the headings the game rolls. Those
+ * jets move two cells east onto the centre line and face out of the shelter
+ * (heading 0, one of the headings the game itself rolls): front half out,
+ * back half inside, no part in a wall, at least 42 scene units of room each
+ * side at the ground (90 in Kuwait). heading -1 keeps the game's roll. */
+static const struct { uint16_t x, y; int16_t dx, dy; int32_t heading; } D105_SPOTS[] = {
+    /* Central Europe, at least 51 scene units clear */
+    { 0x0F4A, 0x12E0, 3, 0, -1 },
+    { 0x0F4A, 0x22E0, 3, 0, -1 },
+    { 0x0D4A, 0x52E0, 3, 0, -1 },
+    { 0x0D4A, 0x5AE0, 3, 0, -1 },
+    { 0x0D4A, 0x72E0, 3, 0, -1 },
+    /* Kuwait shelters */
+    { 0x0D4A, 0x7560, 2, 0, 0 },
+    { 0x254A, 0x7560, 2, 0, 0 },
+    { 0x654A, 0x7160, 2, 0, 0 },
+    { 0x774A, 0x4F60, 2, 0, 0 },
+    /* Libya, at least 83 scene units clear */
+    { 0x784A, 0x1E60, 4, 0, -1 },
+    { 0x204A, 0x1060, 4, 0, -1 },
+    /* Middle East shelters */
+    { 0x2F4A, 0x6760, 2, 0, 0 },
+    { 0x3D4A, 0x7560, 2, 0, 0 },
+    { 0x754A, 0x7560, 2, 0, 0 },
+    /* Persian Gulf shelters */
+    { 0x0CCA, 0x42E0, 2, 0, 0 },
+    { 0x24CA, 0x62E0, 2, 0, 0 },
+    { 0x2B4A, 0x5E60, 2, 0, 0 },
+    { 0x0B4A, 0x2E60, 2, 0, 0 },
+    { 0x68CA, 0x5CE0, 2, 0, 0 },
+    { 0x574A, 0x7460, 2, 0, 0 },
+    { 0x7CCA, 0x7AE0, 2, 0, 0 },
+};
+static int fix_d105_spots(machine_t *m)
+{
+    cpu_t *c = &m->cpu;
+    const uint16_t ds = c->seg[S_DS];
+    const uint16_t n = seg_read16(c, ds, 0xDEFC);
+    /* tuning only: F117_D105_TRY=X:Y:DX:DY (hex cells, decimal shift) replaces the table; F117_D105_HEADING=H sets every parked jet's heading */
+    static int tinit; static int try_on, heading_on; static unsigned tx, ty; static int tdx, tdy; static unsigned th;
+    if (!tinit) {
+        tinit = 1;
+        const char *e = getenv("F117_D105_TRY"); if (e && sscanf(e, "%x:%x:%d:%d", &tx, &ty, &tdx, &tdy) == 4) try_on = 1;
+        const char *h = getenv("F117_D105_HEADING"); if (h && sscanf(h, "%x", &th) == 1) heading_on = 1;
+    }
+    for (uint16_t u = 0; u < n && u < 64; u++) {
+        const uint16_t at = (uint16_t)(0xC16A + 0x24 * u);
+        if (!(seg_read16(c, ds, (uint16_t)(at + 0x18)) & 2) || seg_read16(c, ds, (uint16_t)(at + 6))) continue;
+        const uint16_t x = seg_read16(c, ds, (uint16_t)(at + 2)), y = seg_read16(c, ds, (uint16_t)(at + 4));
+        {   static int dlog = -1; static uint16_t seen[64][2];      /* F117_D105_LOG=1 (diagnostic): each parked unit's cell as it changes */
+            if (dlog < 0) dlog = getenv("F117_D105_LOG") != NULL;
+            if (dlog && (seen[u][0] != x || seen[u][1] != y)) { seen[u][0] = x; seen[u][1] = y; fprintf(stderr, "[d105] clock %llu unit %u parked at %04X %04X heading %04X model %u\n", (unsigned long long)c->icount, u, x, y, seg_read16(c, ds, (uint16_t)(at + 0x10)), seg_read16(c, ds, (uint16_t)(at + 0x16))); }
+        }
+        if (heading_on) seg_write16(c, ds, (uint16_t)(at + 0x10), (uint16_t)th);
+        for (unsigned s = 0; s < (try_on ? 1u : sizeof D105_SPOTS / sizeof D105_SPOTS[0]); s++) {
+            const unsigned sx = try_on ? tx : D105_SPOTS[s].x, sy = try_on ? ty : D105_SPOTS[s].y;
+            const int dx = try_on ? tdx : D105_SPOTS[s].dx, dy = try_on ? tdy : D105_SPOTS[s].dy;
+            if (x != sx || y != sy) continue;
+            const uint16_t nx = (uint16_t)(x + dx), ny = (uint16_t)(y + dy);
+            const uint32_t fx = (uint32_t)nx << 5, fy = (uint32_t)ny << 5;
+            seg_write16(c, ds, (uint16_t)(at + 2), nx);
+            seg_write16(c, ds, (uint16_t)(at + 4), ny);
+            seg_write16(c, ds, (uint16_t)(at + 8), (uint16_t)fx);
+            seg_write16(c, ds, (uint16_t)(at + 0x0A), (uint16_t)(fx >> 16));
+            seg_write16(c, ds, (uint16_t)(at + 0x0C), (uint16_t)fy);
+            seg_write16(c, ds, (uint16_t)(at + 0x0E), (uint16_t)(fy >> 16));
+            if (!try_on && D105_SPOTS[s].heading >= 0) seg_write16(c, ds, (uint16_t)(at + 0x10), (uint16_t)D105_SPOTS[s].heading);
+            break;
+        }
+    }
+    return 0;
+}
+
+/* D106. The aircraft loop (VGAME 0x9C07-0x9CA5) gives every aircraft below
+ * 999 a flat shadow, model 4, drawn at the ground's height ([bp-1Ch]: 0, or
+ * 128 over a carrier's field), and then draws the aircraft model itself 16
+ * lower than its altitude (0x9CD4, unless a second view is in use, [C0A6]
+ * bit 7). An aircraft on the ground (altitude 0, or 128 on a deck) is drawn
+ * with its base 16 under the shadow, so the shadow's plane cuts through it
+ * just above the wings and, seen from above, shows as a second outline over
+ * the jet (owner, 18 Dec 2026). The model carries its own flat outline
+ * underneath, the shadow that looks right. The original already leaves model
+ * 4 out while the eye is at 128 (0x9C68). The fix leaves it out too while the
+ * aircraft is drawn below the shadow's plane. The hook is the model drawing
+ * routine's entry (0xBB0D), a call target every engine and the render copies
+ * dispatch through: it acts only on the call from the shadow site (return
+ * address 0x9CA8, model 4), reads the unit from the loop's frame ([bp-22h];
+ * BB0D has not yet pushed BP) and the shadow's height from the call's
+ * arguments, and returns to the caller, which drops the arguments as after
+ * the drawing. Only drawing changes. */
+static int fix_d106_ground_shadow(machine_t *m)
+{
+    cpu_t *c = &m->cpu;
+    const uint16_t ss = c->seg[S_SS], ds = c->seg[S_DS], sp = c->r[R_SP];
+    if (seg_read16(c, ss, sp) != 0x9CA8 || seg_read16(c, ss, (uint16_t)(sp + 2)) != 4) return 0;
+    const uint16_t unit = seg_read16(c, ss, (uint16_t)(c->r[R_BP] - 0x22));
+    const int16_t shadow = (int16_t)seg_read16(c, ss, (uint16_t)(sp + 0x0C));
+    int drawn = (int16_t)seg_read16(c, ds, (uint16_t)(0xC170 + 0x24 * unit));
+    if (!(mem_read8(c, phys(ds, 0xC0A6)) & 0x80)) drawn -= 16;
+    { static int dbg = -1; if (dbg < 0) dbg = getenv("F117_D106_LOG") != NULL;   /* F117_D106_LOG=1 (diagnostic): each test, its heights and the eye */
+      if (dbg) fprintf(stderr, "[d106] clock %llu unit %u alt %d shadow %d c0a6 %02X eye %d drawn %d\n", (unsigned long long)c->icount, unit, (int16_t)seg_read16(c, ds, (uint16_t)(0xC170 + 0x24 * unit)), shadow, mem_read8(c, phys(ds, 0xC0A6)), (int16_t)seg_read16(c, ds, 0x2DF4), drawn); }
+    if (drawn >= shadow) return 0;
+    c->op_cs = c->seg[S_CS]; c->op_ip = c->ip;
+    c->ip = cpu_pop16(c);
+    c->icount++;
+    return 1;
+}
+
 /* Q22. START's armoury shortage (0x00E23) draws random entries r of the
  * 16-byte table at 01C4h until rnd(5) of them are marked; refusing entry r
  * is meant to need its substitute weapon (the table's byte) still available.
@@ -1049,6 +1177,8 @@ static const recomp_override OVERRIDES[] = {
     { "Q4", "VGAME.EXE", VGAME_47304, 0x1058, 0x0D3C, fix_q4_low, "joystick scaling survives a zero low span" },
     { "Q4", "VGAME.EXE", VGAME_47304, 0x1058, 0x0D67, fix_q4_high, "joystick scaling survives a zero high span" },
     { "Q22", "START.EXE", START_47304, 0x0000, 0x0E71, fix_q22_self_check, "armoury shortage does not count an entry twice" },
+    { "D105", "VGAME.EXE", VGAME_47304, 0x0000, 0x3ADA, fix_d105_spots, "a jet parked on a spot inside a building is moved clear" },
+    { "D106", "VGAME.EXE", VGAME_47304, 0x0000, 0xBB0D, fix_d106_ground_shadow, "an aircraft on the ground gets no shadow cutting through it" },
     { "Q21", "VGAME.EXE", VGAME_47304, 0x0000, 0xAE9F, fix_q21_bracket_width, "steering bracket keeps its width when banked 45 degrees or more" },
     { "Q13a", "VGAME.EXE", VGAME_47304, 0x0000, 0x5594, fix_q13a_sensorless, "a sensorless unit reports itself far away" },
     { "Q20", "START.EXE", START_47304, 0x0000, 0x11D1, fix_q20_popup, "briefing popup is left to the hover hook" },
@@ -1111,6 +1241,12 @@ static const data_fix DATA[] = {
     { "SEA", "VN.3DX", 50745, 6063, 0xf8, 0xf7 },
     { "SEA", "VN.3DX", 50745, 6068, 0x00, 0xf8 },
     { "SEA", "VN.3DX", 50745, 6069, 0xf8, 0xf7 },
+    /* D108. A Persian Gulf map tile puts a river bridge (model 13F) at
+     * (0, 1024) and a walled pad (model 128) at (256, 1536); the bridge's
+     * north ramp runs 32 units into the pad's 64-high corner building, in
+     * all 96 places the tile is used. The pad's x becomes 320 (64 east),
+     * leaving a 32-unit gap. Record at 755: flag, x, z, y, model. */
+    { "D108", "PG.3DT", 3100, 756, 0x00, 0x40 },
     { "D4", "LB.WLD", 2159, 0x53A, 0x00, 0x01 },
     { "D4", "ME.WLD", 2146, 0x597, 0x00, 0x01 },
     { "D4", "NC.WLD", 2383, 0x607, 0x00, 0x01 },
@@ -1134,6 +1270,8 @@ static const struct { const char *id, *what; } FIXES[] = {
     { "Q17", "pitch-ladder labels past 90 degrees mirror inside the table instead of reading past it" },
     { "Q15", "AdLib noise take-over on generator B tests B's own count, not A's" },
     { "Q16", "MT-32 volume and pan modulation saturate at 0 and 7Fh instead of running into status bytes" },
+    { "D105", "a jet parked at a runway end stands clear of the buildings instead of nose-first inside the Siconella tower's base" },
+    { "D106", "a parked or taxiing aircraft seen from the air has only the shadow under it, not a second one cutting through it above the wings" },
     { "D104", "the PC speaker's engine note follows the airspeed and stops at a standstill" },
     { "Q14", "an overdue objective shows \"Time expired\" instead of the stale deadline" },
     { "Q12", "the cannon's ground test is given the unit it hit, not a stale stack word" },
@@ -1154,6 +1292,8 @@ static const struct { const char *id, *what; } FIXES[] = {
     { "D3", "keypad digits answer SETUP's sound question with NumLock off, instead of quitting to DOS" },
     { "D6", "no terrain sector hides the player completely: a detection cover of 0 reads as the lowest nonzero cover" },
     { "SEA", "close the green seam in Vietnam's open water" },
+    { "D108", "a Persian Gulf bridge's north ramp ends beside the pad at its end instead of inside the pad's corner building (96 places)" },
+    { "D107", "AdLib speech plays at the PC speaker driver's pitch (7,552 samples a second) instead of 5 per cent higher; only the sound's playback changes" },
     { "QUIZ", "OPTION (off unless named): START's aircraft-identification quiz, the copy protection GOG's build skips" },
 };
 #define NFIXES (sizeof FIXES / sizeof FIXES[0])
@@ -1187,6 +1327,8 @@ static int fix_on(const char *id)
     for (unsigned i = 0; i < NFIXES; i++) if (!strcmp(FIXES[i].id, id)) return g_on[i];
     return 0;
 }
+
+int fixes_is_on(const char *id) { return fix_on(id); }
 
 int fixes_enable(const char *id, int on)
 {

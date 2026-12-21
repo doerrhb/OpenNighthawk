@@ -1,5 +1,6 @@
 /* remaster_live.c - Remastered's view of a running game through the machine's execution hooks (see remaster_live.h). */
 #include "remaster_live.h"
+#include "palette_fade.h"
 #include "rerun.h"
 
 #include "remaster_raster.h"
@@ -9,6 +10,7 @@
 #include "scene_mesh.h"
 #include "band_state.h"
 #include "diagtag.h"
+#include "cockpit_ext.h"
 #include "remaster_project.h"
 #include "tls.h"
 
@@ -166,6 +168,7 @@ static const struct { uint16_t seg, ip; } WATCH[5] = {
 
 typedef struct {
     uint32_t eye[3];
+    double eye_frac[3];
     uint8_t matrix[18];
     int32_t value[3];
     int valid;
@@ -424,9 +427,9 @@ static double far_width(const remaster_prim *p, int k0, int k1, double width)
 
 /* the game's palette entry as 0xAARRGGBB; the DAC holds six bits a channel */
 static const uint8_t *g_palette_override;                /* the composite on the present worker reads the frame's own palette, never the live machine's (which runs meanwhile); a plain variable, not thread-local: the composite's row helpers read it too */
-void remaster_live_set_palette(const uint8_t *dac) { g_palette_override = dac; }
+void remaster_live_set_palette(const uint8_t *dac) { g_palette_override = dac; palette_fade_pin(dac != NULL); }   /* and the dusk fade, for the whole composite */
 static F117_TLS const uint8_t *g_palette_thread;         /* the pipeline's setup thread reads its own picture's palette while the compose thread reads the previous one's */
-void remaster_live_set_palette_thread(const uint8_t *dac) { g_palette_thread = dac; }
+void remaster_live_set_palette_thread(const uint8_t *dac) { g_palette_thread = dac; palette_fade_pin_thread(dac != NULL); }
 /* The thread that runs a copy (the main thread) never uses the override: it belongs to the composite on the worker, which may be running at the same time
  * (the copy overlaps the previous picture's composite), and a copy's colours come from its own machine's palette, as when nothing overlapped. */
 static F117_TLS int g_override_ignored;
@@ -434,9 +437,7 @@ void remaster_live_ignore_palette_override(int on) { g_override_ignored = on; }
 static uint32_t dac_colour(const machine_t *m, unsigned index)
 {
     const uint8_t *ov = g_override_ignored ? NULL : g_palette_thread ? g_palette_thread : g_palette_override;
-    const uint8_t *d = ov ? &ov[(index & 255) * 3] : &m->dac[(index & 255) * 3];
-    const unsigned r = d[0] << 2 | d[0] >> 4, g = d[1] << 2 | d[1] >> 4, b = d[2] << 2 | d[2] >> 4;
-    return 0xFF000000u | (uint32_t)r << 16 | (uint32_t)g << 8 | (uint32_t)b;
+    return palette_fade_colour(ov ? ov : m->dac, index);    /* the dusk fade's colour while the entry fades, else v << 2 | v >> 4 */
 }
 
 
@@ -585,7 +586,7 @@ static void draw_scene_ex(const machine_t *m, remaster_target *t, const remaster
         }
         const double line_w = ux > 1.0 ? ux : 1.0;                    /* one of the original's pixels, at least one of ours */
         if (p->kind == SCENE_POLYGON && p->n >= 3 && style >= 1) {     /* AND, OR, stipple: combine with what is under it */
-            remaster_polygon_logic(t, p->v, p->n, style == 1 ? REMASTER_AND : style == 2 ? REMASTER_OR : REMASTER_STIPPLE, idx);
+            remaster_polygon_logic(t, p->v, p->n, style == 1 ? REMASTER_AND : style == 2 ? REMASTER_OR : REMASTER_STIPPLE, idx | (unsigned)p->alpha << 8);
             continue;
         }
         if (t->line_strong && (p->kind == SCENE_LINES || p->kind == SCENE_DOTS)) continue;      /* drawn after the polygons, below */
@@ -866,8 +867,7 @@ static void replace_part(void *arg, int part)
                 const long i = (long)y * w + x;
                 if (mask[i]) { row[xoff + x] = rgb[i]; continue; }
                 const unsigned c = src[i];
-                const unsigned cr = dac[c * 3], cg = dac[c * 3 + 1], cb = dac[c * 3 + 2];
-                row[xoff + x] = 0xFF000000u | (cr << 2 | cr >> 4) << 16 | (cg << 2 | cg >> 4) << 8 | (cb << 2 | cb >> 4);
+                row[xoff + x] = palette_fade_colour(dac, c);
             }
         }
     }
@@ -883,7 +883,7 @@ typedef struct {
     const uint8_t *src, *tag, *dac;
     uint32_t *out;
     const remaster_target *t;
-    int w, h, tw, xoff, rw, rh, x0, x1, y0, y1, parts, complete;
+    int w, h, tw, xoff, rw, rh, x0, x1, y0, y1, parts, complete, extended;      /* extended: the picture covers the canvas, and its tags do not say where the original drew a line */
 } own_job;
 
 static uint32_t own_scene_colour(const own_job *j, long ti, int gx, int gy)
@@ -892,7 +892,7 @@ static uint32_t own_scene_colour(const own_job *j, long ti, int gx, int gy)
     const uint32_t col = t->color[ti], ls = t->line_strong[ti];
     const int bright = (int)(ls >> 16 & 255) + (int)(ls >> 8 & 255) + (int)(ls & 255) > 200;
     if (!bright || ls == col || line_behind_surface(t, ti)) return col;
-    if (gx < 0 || gx >= j->w) return ls;                     /* the margins: no original picture to ask */
+    if (j->extended || gx < 0 || gx >= j->w) return ls;      /* the margins: no original picture to ask */
     for (int dy = -12; dy <= 12; dy++)
         for (int dx = -12; dx <= 12; dx++) {
             const int yy = gy + dy, xx = gx + dx;
@@ -940,8 +940,8 @@ static void own_part(void *arg, int part)
                             (j->complete || outline || t->inv_z[ti] > 0.0f || (t->stroke_z && t->stroke_z[ti] > 0.0f) || is_span_tag(tg));
                     if (!scene) {
                         const unsigned oc = j->src[i];
-                        const unsigned cr = j->dac[oc * 3], cg = j->dac[oc * 3 + 1], cb = j->dac[oc * 3 + 2];
-                        c[0] += wt * (cr << 2 | cr >> 4); c[1] += wt * (cg << 2 | cg >> 4); c[2] += wt * (cb << 2 | cb >> 4);
+                        const uint32_t oc32 = palette_fade_colour(j->dac, oc);
+                        c[0] += wt * (oc32 >> 16 & 255); c[1] += wt * (oc32 >> 8 & 255); c[2] += wt * (oc32 & 255);
                     }
                 }
                 if (scene) ws += wt;
@@ -1080,7 +1080,12 @@ static void rec_par_job(int k)
             if (style >= 1) {
                 r->kind = REMASTER_T_LOGIC;
                 r->op = style == 1 ? REMASTER_AND : style == 2 ? REMASTER_OR : REMASTER_STIPPLE;
-                r->value = idx;
+                r->value = idx | (unsigned)pr->alpha << 8;   /* a stipple's R113 opacity rides in bits 8..15 */
+                if (style == 3) {                             /* a stipple's polygon serial in bits 16..31, so the polys shaders blend each pixel once (remaster_raster.c) */
+                    static F117_TLS unsigned serial;
+                    serial = serial % 65535u + 1u;
+                    r->value |= serial << 16;
+                }
                 r->color = 0; r->paint_owner = 0; r->paint_index = 0;
             } else {
                 r->kind = REMASTER_T_POLYGON;
@@ -1603,6 +1608,14 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
     double worker_timing[REMASTER_PARTS][4] = { 0 };
     const double tm0 = timed ? now_ms() : 0.0;
     const int parts = g_par ? g_par_parts : 1;
+    /* A side view of the cockpit in a window wider than 4:3: its picture extended to the whole canvas (cockpit_ext.h). From here on that is the game's picture, with
+     * no margins; only the scene keeps its own origin on the canvas (xoff). Not with the two diagnostics that record or repeat the narrow picture's replace step. */
+    cockpit_ext_pic ext;
+    static int ext_off = -1;
+    if (ext_off < 0) ext_off = getenv("F117_REMASTER_THREADCHECK") != NULL || getenv("F117_GPU_DUMP") != NULL;
+    const int extended = wide && tw > w && !ext_off && cockpit_ext_apply(n, src, tag, tw, &ext);
+    const uint8_t *psrc = extended ? ext.src : src, *ptag = extended ? ext.tag : tag;
+    const int pw = extended ? tw : w, pxoff = extended ? 0 : xoff;
     uint32_t *gpu_check = NULL;                  /* F117_GPU_COMPOSE_CHECK: the GPU's wide picture, kept to compare with the CPU's */
     if (g_gpu_fn && wide) {                      /* the GPU compositor (gpu_compose.h): the scene's raster calls, recorded and not drawn here */
         static int check = -1;
@@ -1614,12 +1627,16 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
         if (target) {
             if (r->gpu_begun) {                  /* started before the game's picture was made: finish it with that picture */
                 r->gpu_begun = 0;
-                gpu_ok = g_gpu_finish_fn && g_gpu_finish_fn(src, tag, dac, target);
+                gpu_ok = g_gpu_finish_fn && g_gpu_finish_fn(psrc, ptag, dac, target);
             }
             if (!gpu_ok) {                       /* not begun (or its finish declined): record, draw and finish in one go */
                 uint32_t palette[256];
                 gpu_compose_in gin;
-                if (gpu_prepare(r, m, n, w, h, tw, xoff, complete, 0, &gin, palette)) { gin.src = src; gin.tag = tag; gin.dac = dac; gpu_ok = g_gpu_fn(&gin, target); }
+                if (gpu_prepare(r, m, n, w, h, tw, xoff, complete, 0, &gin, palette)) {
+                    gin.src = psrc; gin.tag = ptag; gin.dac = dac;
+                    if (extended) { gin.w = tw; gin.xoff = 0; gin.x0 = 0; gin.x1 = tw; gin.y0 = 0; gin.y1 = h; }
+                    gpu_ok = g_gpu_fn(&gin, target);
+                }
             }
         }
         if (timed) {
@@ -1704,10 +1721,10 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
     const double tm1 = timed ? now_ms() : 0.0;
     memcpy(dst, src, (size_t)w * h);
     if (mask) memset(mask, 0, (size_t)w * h);
-    const int x0 = (int)(r->done_window[0] * n), x1 = (int)((r->done_window[2] + 1) * n);
-    const int y0 = (int)(r->done_window[1] * n), y1 = (int)((r->done_window[3] + 1) * n);
+    const int x0 = extended ? 0 : (int)(r->done_window[0] * n), x1 = extended ? tw : (int)((r->done_window[2] + 1) * n);
+    const int y0 = extended ? 0 : (int)(r->done_window[1] * n), y1 = extended ? h : (int)((r->done_window[3] + 1) * n);
     if (own) {                                   /* the picture at the display's own size: the game's picture is not changed (as on the GPU) */
-        own_job oj = { src, tag, dac, wide_out, &t, w, h, tw, xoff, dw, dh, x0, x1, y0, y1, parts, complete };
+        own_job oj = { psrc, ptag, dac, wide_out, &t, pw, h, tw, pxoff, dw, dh, x0, x1, y0, y1, parts, complete, extended };
         run_parts(own_part, &oj, parts);
         return 1;
     }
@@ -1719,6 +1736,18 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
         rj.src = src; rj.tag = tag; rj.dac = dac; rj.dst = dst; rj.mask = mask; rj.rgb = rgb; rj.wide_out = wide_out; rj.t = &t;
         rj.w = w; rj.h = h; rj.tw = tw; rj.xoff = xoff; rj.wide = wide; rj.x0 = x0; rj.x1 = x1; rj.y0 = y0; rj.y1 = y1; rj.parts = parts;
         rj.complete = complete;
+        if (extended) {                          /* the narrow outputs stay the game's own picture, as with the GPU: the wide one is what is shown */
+            static struct { uint8_t *dst, *mask; uint32_t *rgb; size_t cap; } eb;
+            const size_t need_ext = (size_t)tw * h;
+            if (eb.cap < need_ext) {
+                free(eb.dst); free(eb.mask); free(eb.rgb);
+                eb.dst = (uint8_t *)malloc(need_ext); eb.mask = (uint8_t *)malloc(need_ext); eb.rgb = (uint32_t *)malloc(need_ext * 4);
+                eb.cap = eb.dst && eb.mask && eb.rgb ? need_ext : 0;
+                if (!eb.cap) { free(gpu_check); return 0; }
+            }
+            memset(eb.mask, 0, need_ext);
+            rj.src = psrc; rj.tag = ptag; rj.dst = eb.dst; rj.mask = eb.mask; rj.rgb = eb.rgb; rj.w = tw; rj.xoff = 0;
+        }
         run_parts(replace_part, &rj, parts);
         for (int k = 0; k < parts; k++) {
             replaced += rj.replaced[k];
@@ -2462,12 +2491,13 @@ int remaster_live_native(remaster_live *r, machine_t *m, const void *spec)
     if (added >= 0 && target->n > first) {
         ring_correction local = {0};
         ring_correction *cached = n->level >= 1 && n->level <= 4 ? &r->native_correction[n->level - 1] : &local;
-        if (!cached->valid || memcmp(cached->eye, n->eye, sizeof cached->eye) ||
+        if (!cached->valid || memcmp(cached->eye, n->eye, sizeof cached->eye) || memcmp(cached->eye_frac, n->eye_frac, sizeof cached->eye_frac) ||
             memcmp(cached->matrix, dsp, sizeof cached->matrix)) {
             double offset[3];
-            remaster_ring_camera_offset(n->eye, (unsigned)n->level, offset);
+            remaster_ring_camera_offset_frac(n->eye, n->eye_frac, (unsigned)n->level, offset);
             model_camera_correction(m, offset, cached->value);
             memcpy(cached->eye, n->eye, sizeof cached->eye);
+            memcpy(cached->eye_frac, n->eye_frac, sizeof cached->eye_frac);
             memcpy(cached->matrix, dsp, sizeof cached->matrix);
             cached->valid = 1;
         }
@@ -2617,6 +2647,96 @@ int remaster_live_native(remaster_live *r, machine_t *m, const void *spec)
         return 0;
     }
     return 1;
+}
+
+/* F117_CLIP_AUDIT=N (diagnostic, owner 17 Dec: "audit for anything else clipping into other things"): every Nth completed frame, each pair of objects
+ * whose polygons cut into each other: an edge of one object's polygon passes through the inside of another object's polygon, its ends clear of that
+ * polygon's plane. Ground objects (every polygon level: runways, aprons) are left out, since what stands on them touches them by design. Each pair of
+ * models is printed the first few times with the clock, the hits and a point (camera space, the game's units), then counted; F117_CLIP_AUDIT_FROM=CLOCK. */
+typedef struct { double p[REMASTER_PRIM_VERTICES][3]; int n; double lo[3], hi[3]; } clip_poly;
+static int clip_seg_tri(const double *a, const double *b, const double *p0, const double *p1, const double *p2, double *hit)
+{
+    const double e1[3] = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] }, e2[3] = { p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2] };
+    const double d[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
+    const double h[3] = { d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0] };
+    const double det = e1[0] * h[0] + e1[1] * h[1] + e1[2] * h[2];
+    const double n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+    const double nl = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), dl = sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (nl <= 0.0 || dl <= 0.0 || fabs(det) < 1e-3 * nl * dl) return 0;      /* parallel to the face, or nearly: a resting contact, not a cut */
+    const double s[3] = { a[0] - p0[0], a[1] - p0[1], a[2] - p0[2] };
+    const double u = (s[0] * h[0] + s[1] * h[1] + s[2] * h[2]) / det;
+    if (u <= 0.02 || u >= 0.98) return 0;
+    const double q[3] = { s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0] };
+    const double v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) / det;
+    if (v <= 0.02 || u + v >= 0.98) return 0;
+    const double t = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det;
+    if (t <= 0.02 || t >= 0.98) return 0;                                     /* an end on (or next to) the face: touching, not cutting */
+    for (int k = 0; k < 3; k++) hit[k] = a[k] + t * d[k];
+    return 1;
+}
+static int clip_poly_cut(const clip_poly *A, const clip_poly *B, double *hit)
+{
+    for (int i = 0; i < A->n; i++) {
+        const double *a = A->p[i], *b = A->p[(i + 1) % A->n];
+        for (int j = 1; j + 1 < B->n; j++)
+            if (clip_seg_tri(a, b, B->p[0], B->p[j], B->p[j + 1], hit)) return 1;
+    }
+    return 0;
+}
+static void clip_audit(const remaster_frame *f, unsigned long long clock)
+{
+    static int every = -2; static unsigned long long from; static unsigned frames;
+    if (every == -2) { const char *e = getenv("F117_CLIP_AUDIT"); every = e ? atoi(e) : -1; const char *c = getenv("F117_CLIP_AUDIT_FROM"); from = c ? strtoull(c, NULL, 0) : 0; }
+    if (every < 1 || clock < from || frames++ % (unsigned)every) return;
+    enum { MAXP = 8192, MAXO = 512 };
+    static F117_TLS clip_poly *poly; static F117_TLS uint32_t *pobj; static F117_TLS uint16_t *pmodel;
+    if (!poly) { poly = malloc(MAXP * sizeof *poly); pobj = malloc(MAXP * sizeof *pobj); pmodel = malloc(MAXP * sizeof *pmodel); if (!poly || !pobj || !pmodel) return; }
+    struct { uint32_t id; uint16_t model; int first, count; double lo[3], hi[3]; } obj[MAXO];
+    int np = 0, no = 0;
+    for (size_t i = 0; i < f->n && np < MAXP; i++) {
+        const remaster_prim *p = &f->prim[i];
+        if (p->kind != SCENE_POLYGON || p->n < 3 || p->flat || (p->owner >> 12) >= 0xFFFFFu) continue;
+        clip_poly *c = &poly[np];
+        const double s = p->inv_depth_scale > 0.0 ? 1.0 / p->inv_depth_scale : 1.0;
+        c->n = p->n;
+        for (int k = 0; k < 3; k++) { c->lo[k] = 1e300; c->hi[k] = -1e300; }
+        for (int v = 0; v < p->n; v++) {
+            const double xyz[3] = { p->v[v].x * s, p->v[v].y * s, p->v[v].z * s };
+            for (int k = 0; k < 3; k++) { c->p[v][k] = xyz[k]; if (xyz[k] < c->lo[k]) c->lo[k] = xyz[k]; if (xyz[k] > c->hi[k]) c->hi[k] = xyz[k]; }
+        }
+        pobj[np] = p->owner >> 12; pmodel[np] = p->model;
+        np++;
+    }
+    /* polygons of one object are consecutive in the frame */
+    for (int i = 0; i < np && no < MAXO; i++) {
+        if (no == 0 || obj[no - 1].id != pobj[i]) { obj[no].id = pobj[i]; obj[no].model = pmodel[i]; obj[no].first = i; obj[no].count = 0; for (int k = 0; k < 3; k++) { obj[no].lo[k] = 1e300; obj[no].hi[k] = -1e300; } no++; }
+        obj[no - 1].count++;
+        for (int k = 0; k < 3; k++) { if (poly[i].lo[k] < obj[no - 1].lo[k]) obj[no - 1].lo[k] = poly[i].lo[k]; if (poly[i].hi[k] > obj[no - 1].hi[k]) obj[no - 1].hi[k] = poly[i].hi[k]; }
+    }
+    static unsigned shown[1024][4]; static unsigned long long counted;
+    for (int a = 0; a < no; a++)
+        for (int b = a + 1; b < no; b++) {
+            int apart = 0;
+            for (int k = 0; k < 3; k++) if (obj[a].hi[k] <= obj[b].lo[k] || obj[b].hi[k] <= obj[a].lo[k]) apart = 1;
+            if (apart || obj[a].id == obj[b].id) continue;
+            int hits = 0; double hit[3] = { 0, 0, 0 }, h[3];
+            for (int i = obj[a].first; i < obj[a].first + obj[a].count; i++)
+                for (int j = obj[b].first; j < obj[b].first + obj[b].count; j++) {
+                    int apart2 = 0;
+                    for (int k = 0; k < 3; k++) if (poly[i].hi[k] < poly[j].lo[k] || poly[j].hi[k] < poly[i].lo[k]) apart2 = 1;
+                    if (apart2) continue;
+                    if (clip_poly_cut(&poly[i], &poly[j], h) || clip_poly_cut(&poly[j], &poly[i], h)) { if (!hits) memcpy(hit, h, sizeof hit); hits++; }
+                }
+            if (!hits) continue;
+            counted++;
+            const unsigned ma = obj[a].model & 1023, mb = obj[b].model & 1023, lo = ma < mb ? ma : mb, hi = ma < mb ? mb : ma;
+            unsigned *sh = shown[(lo * 31 + hi) & 1023];
+            if (sh[0] != (lo << 16 | hi) + 1) { sh[0] = (lo << 16 | hi) + 1; sh[1] = 0; }
+            if (sh[1]++ < 4)
+                fprintf(stderr, "[clip] clock %llu models %u (%04X) and %u (%04X): %d polygon pairs cut, at %.0f %.0f %.0f, distance %.0f\n", clock, ma, obj[a].model, mb, obj[b].model, hits,
+                        hit[0], hit[1], hit[2], sqrt(hit[0] * hit[0] + hit[1] * hit[1] + hit[2] * hit[2]));
+        }
+    if (frames % 2000 == 1) fprintf(stderr, "[clip] %u frames audited, %llu cutting pairs\n", (frames + (unsigned)every - 1) / (unsigned)every, counted);
 }
 
 int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
@@ -2835,7 +2955,18 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
                     const uint16_t at = (uint16_t)(bp + 8 + 4 * axis);
                     view[axis] = peek16(m, ss, at) | (uint32_t)peek16(m, ss, (uint16_t)(at + 2)) << 16;
                 }
-                remaster_ring_camera_offset(view, ring, r->units[u].camera_offset);
+                double frac[3]; rerun_eye_frac(frac);
+                remaster_ring_camera_offset_frac(view, frac, ring, r->units[u].camera_offset);
+            } else if (caller == 0xBC59) {
+                /* R108: a model BB0D places (aircraft, flare, weapons) is placed against the copy's eye in whole units as well; its units are the ring's
+                 * with BB0D's own shift (inv_depth 2^shift: 64 / 2^shift scene units a unit, as a ring's 4^(ring-1) with inv_depth 4^(4-ring)).
+                 * F117_EYE_FRAC_BB0D=-1 flips its sense (test), 0 leaves it out. */
+                static int bb = 2; if (bb == 2) { const char *e = getenv("F117_EYE_FRAC_BB0D"); bb = e ? atoi(e) : 1; }
+                double frac[3]; rerun_eye_frac(frac);
+                const double k = bb * ldexp(1.0, shift - 6);
+                r->units[u].camera_offset[0] = -frac[0] * k;
+                r->units[u].camera_offset[1] = -frac[2] * k;
+                r->units[u].camera_offset[2] = frac[1] * k;
             }
             /* Read-only diagnostic for terrain-ring camera quantization. */
             static const char *placement_from; static int placement_all = -1;       /* read once: this runs for every placement */
@@ -2871,6 +3002,7 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
         if (r->hud_at < 0) r->hud_at = (long)r->frame.n;
     } else if (k == 2) {                                    /* the per-frame draw routine: the last frame is complete */
         rerun_prof_mark(1);
+        clip_audit(&r->frame, m->cpu.icount);
         r->nunits = 0; r->nair = 0; r->air_frame++;
         {   static int diag = -1;
             if (diag < 0) diag = getenv("F117_HUD_ORDER") != NULL;
@@ -2993,7 +3125,7 @@ static void air_model_or_dot(remaster_live *r, machine_t *m, size_t first, int d
         }
     }
     {   static int alog = -1; if (alog < 0) alog = getenv("F117_AIR_SWAP_LOG") != NULL;
-        if (alog) fprintf(stderr, "[air-swap] clock %llu id %d faces depth %d extent %.2f x %.2f biggest face %.3f at %.1f,%.1f prims %zu would cull %d\n", (unsigned long long)m->cpu.icount, id, depth, x1 - x0, y1 - y0, big, (x0 + x1) / 2, (y0 + y1) / 2, r->frame.n - first, rerun_air_hold_would_cull(id, m)); }
+        if (alog) fprintf(stderr, "[air-swap] clock %llu id %d unit %d faces depth %d extent %.2f x %.2f biggest face %.3f at %.1f,%.1f prims %zu would cull %d\n", (unsigned long long)m->cpu.icount, id, unit, depth, x1 - x0, y1 - y0, big, (x0 + x1) / 2, (y0 + y1) / 2, r->frame.n - first, rerun_air_hold_would_cull(id, m)); }
     if (x1 >= x0 && rerun_air_hold_would_cull(id, m)) {           /* drawn only through the lift: its centre for the dot's glide, and not shown */
         rerun_air_hold_centre(id, (x0 + x1) / 2, (y0 + y1) / 2);
         r->frame.n = first;
@@ -3063,6 +3195,10 @@ void remaster_live_overlay_rect(remaster_live *r, double x, double y, double w, 
     p->owner = (layer == 99 || layer < 0) ? 0xFFFFF7FEu : 0xFFFFF7FFu;   /* layer 99 (far dots) and true-depth overlays (puffs, wreck dot: deferred, called in 983E like the dots): painted over what is already in the frame, then a later (deferred) object covers them by its own depth */     /* 7FEh: the far dot's mark, drawn over what is there (remaster_raster.c, polys.hlsl); otherwise serial FFFFFh, face 7FFh: no object's, and bit 11 CLEAR: with it set the rasteriser takes the polygon for ground, which never hides another object's lines, so every distant light showed through a margin puff */
     p->colour_word = (uint16_t)colour_word;
     p->colour_index = (uint8_t)(colour_word & 255);
+    if (colour_word >> 16 & 255) {              /* R113 true blend: bits 16..23 an opacity, the colour index laid over what is there (a stipple fill at that opacity) */
+        p->colour_word = (uint16_t)(0xFC00u | (colour_word & 255));
+        p->alpha = (uint8_t)(colour_word >> 16 & 255);
+    }
     if (inv > 0.0) p->inv_depth_scale = inv;
 }
 
@@ -3800,11 +3936,12 @@ static void nat_part(void *vj, int part)
         if (rc->took == 3 || w->frame.n > first) {
             ring_correction local = {0};
             ring_correction *cached = n->level >= 1 && n->level <= 4 ? &w->corr[n->level - 1] : &local;
-            if (!cached->valid || memcmp(cached->eye, n->eye, sizeof cached->eye) || memcmp(cached->matrix, dsp, sizeof cached->matrix)) {
+            if (!cached->valid || memcmp(cached->eye, n->eye, sizeof cached->eye) || memcmp(cached->eye_frac, n->eye_frac, sizeof cached->eye_frac) || memcmp(cached->matrix, dsp, sizeof cached->matrix)) {
                 double offset[3];
-                remaster_ring_camera_offset(n->eye, (unsigned)n->level, offset);
+                remaster_ring_camera_offset_frac(n->eye, n->eye_frac, (unsigned)n->level, offset);
                 model_camera_correction((machine_t *)m, offset, cached->value);
                 memcpy(cached->eye, n->eye, sizeof cached->eye);
+                memcpy(cached->eye_frac, n->eye_frac, sizeof cached->eye_frac);
                 memcpy(cached->matrix, dsp, sizeof cached->matrix);
                 cached->valid = 1;
             }

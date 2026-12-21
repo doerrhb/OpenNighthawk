@@ -73,7 +73,7 @@ machines is a game-preservation job, and this project treats it as one.
 **1:1 parity with the original is the first priority.** With fixes off, the
 game does exactly what the DOS original does, including its bugs, which are
 tracked in [docs/bugs.md](docs/bugs.md) so they can be fixed as switchable
-options. Thirty-three catalogued fixes and balance options are enabled by
+options. Thirty-nine catalogued fixes and balance options are enabled by
 default for normal play, including D1REAL and D1PROX. `--fix none` restores
 the original behavior. The headless reference runner and ordinary parity
 gates keep fixes off; recorded sessions restore their recorded fix set
@@ -87,7 +87,7 @@ logic unless it says it is a fix; "optional" means off until you ask for it):
 - **On by default**
   - *Real-time pace*: fifteen simulation steps a second whatever the PC's speed
     (the D1REAL fix), so the world no longer runs faster on a fast machine.
-  - *Thirty-three switchable fixes* for the original's bugs (missiles, speech
+  - *Thirty-nine switchable fixes* for the original's bugs (missiles, speech
     hangs, supply-drop credit, secret airstrips, the table overrun). `--fixes
     original` plays the shipped game, bugs included. Saves remember their fix
     set and warn once if you switch.
@@ -299,8 +299,8 @@ set (and, for Munt, `mt32-roms`).
 | `--timing dosbox\|386` | the emulated PC's speed model: `dosbox` (default) is this machine's instruction model at `--ips`; `386` models a 1991 386DX/33 (original flight typically 5-9 fps with fixes off) |
 | `--ips N` | emulated CPU speed under `dosbox` timing, instructions per second (60,000,000 in `f117a`; 9,000,000 in `f117run` and route checks, GOG DOSBox's `cycles=9000`). Default D1REAL separately targets fifteen simulation steps per second |
 | `--sim-hz 8\|15` | the D1REAL simulation rate (below): 15 (default) or the earlier 8; `--sim-hz 8 --ips 20000000` is the previous play mode. Replays restore their recorded rate; logs without one use 8 |
-| `--fixes original\|recommended` | the fix set as a single choice: `original` plays the shipped game with every fix off; `recommended` enables the thirty-three normal-play fixes (the default). Later `--fix ID` options make a custom set. The saves remember the set that last wrote them (a `.fixset` file beside the save folder), and the app warns once when a session switches between the original game and a fixed set on the same saves |
-| `--fix ID`, `--list-fixes` | enable a fix; `all` enables the thirty-three normal-play fixes, `none` clears the set. Normal play starts with all thirty-three enabled; `--fix none --fix D5` selects only D5. `QUIZ` requires its own explicit selection. Listing prints the current selection |
+| `--fixes original\|recommended` | the fix set as a single choice: `original` plays the shipped game with every fix off; `recommended` enables the thirty-nine normal-play fixes (the default). Later `--fix ID` options make a custom set. The saves remember the set that last wrote them (a `.fixset` file beside the save folder), and the app warns once when a session switches between the original game and a fixed set on the same saves |
+| `--fix ID`, `--list-fixes` | enable a fix; `all` enables the thirty-nine normal-play fixes, `none` clears the set. Normal play starts with all thirty-nine enabled; `--fix none --fix D5` selects only D5. `QUIZ` requires its own explicit selection. Listing prints the current selection |
 | `--config FILE`, `--no-config` | read settings from FILE instead of `f117a.ini` beside the executable; or read none |
 
 **Sound**
@@ -313,7 +313,7 @@ set (and, for Munt, `mt32-roms`).
 | `--mt32-control FILE --mt32-pcm FILE` | name the two ROM files instead of a folder |
 | `--opl dbopl\|nuked` | GOG DOSBox's OPL2 synthesizer (default), or Nuked OPL3 in OPL2 mode; both output at 44,100 Hz |
 | `--speaker realsound\|pwm` | smoothed digitised speaker speech (default), or the original PWM carrier |
-| `--adlib-speech dac\|opl` | the AdLib driver's speech at Sound Blaster DAC loudness (default), or the original quiet OPL method |
+| `--adlib-speech dac\|dac-levels\|opl` | the AdLib driver's speech at Sound Blaster DAC loudness from the recorded samples (default), from the driver's coarse levels as before (`dac-levels`), or by the original quiet OPL method |
 | `--mac-volume N`, `--roland-volume N`, `--adlib-volume N`, `--speaker-volume N` | the volume of each sound source, 0-200; 100 (default) balances them |
 | `--sound ask\|adlib\|roland\|speaker` | the sound driver SETUP is answered with; `ask` (default) shows SETUP's own questions |
 | `--adlib-effects`, `--no-adlib-effects` | with Roland music, whether the AdLib effects driver plays the effects beside it |
@@ -343,6 +343,7 @@ set (and, for Munt, `mt32-roms`).
 | `--map-marker-outline N` | Remastered: a dark outline round that triangle, in game pixels (0-4, default 0: none), so it stays visible on the white route line when the map is zoomed in; the triangle and outline are drawn over the route |
 | `--map-marker-outline-colour RRGGBB` | Remastered: that outline's colour as hex (default `000000`, black); the nearest of the game's 256 colours is drawn, so it fades with the cockpit |
 | `--remaster-view wide\|4:3` | Remastered: `wide` (default) fills a wide window with a wider view; `4:3` keeps the original's framing, with black bars in a wide window. Either way the picture is redrawn without the original's road and coastline jitter |
+| `--extended-cockpit yes\|no` | Remastered in a wide window: `yes` (default) continues the cockpit's left, right and rear views to the edges of the picture; `no` keeps their original 4:3 artwork in the middle |
 | `--pick-order exact\|fast` | Remastered: the order far objects are sorted in. `exact` (default) is the order every picture comparison was made against; `fast` is cheaper by about 0.8 ms a frame at Maximum and lets objects tied on distance swap places, changing a few edge pixels in some frames |
 | `--crt`, `--crt-mask`, `--crt-glow` | a CRT look: dark scanlines, a coloured phosphor mask, and a soft glow around bright parts (settings menu: Picture filters) |
 | `--shader PRESET.slangp`, `--shader-params "name=value;..."` | a RetroArch shader preset in place of the built-in CRT look, and its changed parameters (settings menu: Picture filters, RetroArch shader; it writes both) |
@@ -356,7 +357,7 @@ set (and, for Munt, `mt32-roms`).
 | `--watch latest\|SESSION`, `--seek SECONDS`, `--replay-fixes log\|cli` | play a recorded session again (from the sessions folder beside the save folder), starting this many seconds in; use the fix set recorded in the log, or this command line's |
 | `--remap A:B` | swap two keys, in SDL key names (`Q:W`, `Left Shift`, `F5`, `Keypad 4`); repeatable. The Keys tab in the settings menu does the same |
 | `--pad-deadzone N`, `--pad-fire1 N`, `--pad-fire2 N`, `--pad-invert-x`, `--pad-invert-y`, `--pad-keys B:KEY,...` | controller options: the stick dead zone (0 to 50), the fire buttons, axis inversion, and extra buttons sent as keys (for example `2:G,3:Left Shift`) |
-| `--joystick auto\|yes\|no`, `--key-stick yes\|no`, `--joy-stick-x`, `--joy-stick-y`, `--joy-throttle`, `--joy-fire1`, `--joy-fire2` CONTROL, `--joy-keys`, `--joy-switches` LIST | joysticks, HOTAS and pedals: SETUP's joystick answer, the arrow keys on the stick, and which control of which device does what ([controllers.md](docs/controllers.md)) |
+| `--joystick auto\|yes\|no`, `--key-stick yes\|no`, `--look hold\|latch`, `--joy-stick-x`, `--joy-stick-y`, `--joy-throttle`, `--joy-fire1`, `--joy-fire2` CONTROL, `--joy-keys`, `--joy-switches` LIST | joysticks, HOTAS and pedals: SETUP's joystick answer, the arrow keys on the stick, and which control of which device does what ([controllers.md](docs/controllers.md)) |
 | `--colourblind off\|protanopia\|deuteranopia\|tritanopia` | a colour-vision aid for the HUD colours |
 | `--subtitles` | show radio calls as text so they can be read as well as heard |
 | `--subtitle-size auto\|normal`, `--subtitle-position bottom\|top` | subtitle look: `auto` (default) is large when the line fits and wraps longer lines at the smaller size, `normal` always uses the smaller size; `bottom` (default) or `top` of the picture. Short messages such as the screenshot note use the other edge, so the two never overlap (settings menu: Text and messages, applied at once) |
@@ -395,7 +396,7 @@ only does anything in the menu while the menu is open. `Ctrl+Alt+S` and `Ctrl+Al
 
 **Changing keys.** On the Keys tab, move to a command's row, press Enter, then press the new key (Escape cancels). The keys swap,
 so no two keys do the same thing; changed rows show the new key in blue, and Backspace restores a row's default. A controller button
-or joystick control pressed instead of a key is bound to that row. Assignments are live and saved immediately; *Reset all settings
+or joystick control pressed instead of a key is bound to that row, beside any already there (a row can have several controls). Assignments are live and saved immediately; *Reset all settings
 to default* clears them.
 
 **Settings pages.** Video, Audio and Advanced pages group the picture controls, the sound controls and the machine/simulation controls. Nondefault values are blue;
@@ -403,11 +404,15 @@ each setting has a description. *Reset all settings to default* takes effect whe
 See the [settings guide](docs/settings.md) for restart, reset and key-mapping behavior.
 
 **Controllers, joysticks and HOTAS.** Settings, then *Controls*: *Joystick* (auto, yes or no: SETUP's question, answered
-and calibrated for you), *Arrow keys fly*, the gamepad's dead zone, inversion and fire buttons, and press-to-bind rows for the
+and calibrated for you), *Arrow keys fly*, *Look* (hold or latch), the gamepad's dead zone, inversion and fire buttons, and press-to-bind rows for the
 stick axes, a throttle lever, the fire buttons, gear, flaps and brake switches (toe brakes too) and any control as a key. Any
 number of devices, plugged in or out while the game runs. On the Keys tab, a controller button or joystick control can be
 pressed instead of a key. See [controllers.md](docs/controllers.md) for how the throttle and switches drive the game's own
 keys, and the `f117a.ini` names (`joystick`, `joy-throttle`, `joy-switches`, `joy-keys` and the `pad-` settings).
+
+**Looking around.** A gamepad's right stick looks ahead, back, left or right (the game's Shift /, >, < and M) while it is
+held, then goes back to the cockpit; R3 is the compact cockpit (C). *Look* set to latch keeps the view, as the keys do. Both
+are ordinary bindings on the Keys tab ([controllers.md](docs/controllers.md#looking-around)).
 
 **From the couch.** A gamepad alone is enough: A and B answer SETUP's joystick question and the D-pad picks its sound
 driver (left 1, down 2, right 3); Back opens the settings menu, where the D-pad moves, A selects and B goes back;
@@ -468,10 +473,19 @@ itself:
 - `--presentation remastered` rebuilds the 3-D view with this project's own renderer from a render copy of the machine: a wide view in a widescreen window, depth-correct drawing, and
   far scenery out to the whole map (the *Draw distance*, *Terrain dots* and *Far object order* settings), drawn at the display's refresh rate. It is experimental. Remastered composes and presents the picture on the GPU
   (Windows with a Direct3D 12 GPU; the CPU compositor is used automatically without one, and `F117_GPU_COMPOSE=0` / `F117_GPU_PRESENT=0` turn the GPU path off): at 4K on the author's
-  machine it holds 60 pictures a second on all eight test flights. The next picture's render copy runs one picture ahead on its own thread (one frame of
-  added latency; `F117_COPY_AHEAD=0` turns it off). See [docs/gpu-compositor.md](docs/gpu-compositor.md).
+  machine it holds 60 pictures a second on all eight test flights, with one frame in flight (`F117_SDL_TWO_FRAMES=1` allows two) and about 33 ms from
+  present to display. With High-refresh the next picture's render copy runs one picture ahead on its own thread (`F117_COPY_AHEAD=1` or `=0` forces it).
+  See [docs/gpu-compositor.md](docs/gpu-compositor.md).
+  **For perfectly smooth play on an NVIDIA card,** set Power management mode to *Prefer maximum performance* for `f117a.exe` (NVIDIA App: Graphics,
+  Program Settings; or NVIDIA Control Panel: Manage 3D settings). On *Normal* the card lowers its memory clock every few seconds while the game uses
+  under half of it, and now and then a switch holds a finished picture back one refresh (one or two 33 ms hitches in a three-minute flight on the
+  author's RTX 3060; none with the setting, eight flights).
   In widescreen with extended draw distance, the mission loading picture stays up until the distant scenery is ready.
   The cockpit map moves its warning outlines smoothly between game steps and keeps the game's separate warning strokes.
+  What the game moves in steps also moves every picture in Remastered: the landing gear and weapon-bay doors, smoke puffs
+  growing, and explosion and puff pictures blended between frames. Dusk and dawn fade smoothly in Enhanced and Remastered
+  instead of changing a quarter of the picture at once, arriving at each of the game's colours as the game sets it
+  (`F117_DUSK_FADE=0` keeps the steps).
 
 **High-refresh mode (120+ Hz)** is experimental. Set `high-refresh = off|auto|on`
 in the INI, use `--high-refresh off|auto|on`, or change it in Video and restart.

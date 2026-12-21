@@ -257,7 +257,8 @@ struct machine {
      * While any remain, the guest's writes to channel 0 are dropped: that
      * channel is the speech voice. shadow, when non-zero, is the linear
      * address of a byte whose value at the time of issue is written. */
-    struct machine_opl_event { uint64_t at; uint32_t shadow; uint8_t reg, val; } *opl_sched;
+    struct machine_opl_event { uint64_t at; uint32_t shadow; uint8_t reg, val; uint16_t src; } *opl_sched;
+    uint16_t opl_src;                     /* while a scheduled write is issued: its source sample plus one (R118), else 0 */
     uint32_t opl_sched_n, opl_sched_i, opl_sched_cap;
     uint64_t opl_sched_dropped;
 
@@ -342,6 +343,9 @@ int  machine_run(machine_t *m, uint64_t until);
 
 /* The clock under F117R_TIMING=386 (src/cpu/timing386.h): CPU cycles of a 33.333 MHz 386DX. */
 #define MACHINE_386_IPS 33333333ull
+/* The clocks under F117R_TIMING=386dx25 and 386dx40: CPU cycles of a 25 or 40 MHz 386DX (86Box cpu_table.c). */
+#define MACHINE_386DX25_IPS 25000000ull
+#define MACHINE_386DX40_IPS 40000000ull
 
 /* Microseconds of emulated time at icount. */
 uint64_t machine_now_us(const machine_t *m);
@@ -402,6 +406,8 @@ void pc_release_irq0(machine_t *m);
 void pc_advance_boot(machine_t *m, uint64_t clocks);   /* start the clock this far in (--boot-ms) */
 /* Queue a fix's OPL write (times must not decrease); see opl_sched. */
 int  machine_opl_schedule(machine_t *m, uint64_t at, uint8_t reg, uint8_t val, uint32_t shadow);
+/* The same with the sample byte the value was made from (R118: D2's speech levels), seen by the hook as opl_src. */
+int  machine_opl_schedule_src(machine_t *m, uint64_t at, uint8_t reg, uint8_t val, uint8_t sample);
 /* The icount of the last queued write, or 0 when none is pending. */
 uint64_t machine_opl_scheduled_until(const machine_t *m);
 int  dos_boot(machine_t *m, const char *program);

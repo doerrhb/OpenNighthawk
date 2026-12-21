@@ -9,7 +9,7 @@ recompiled code is the original's machine code translated instruction for
 instruction, so it does what the original did, defects included. That is
 what 1:1 parity means. Fixes are switchable patches layered on top (see
 [How a fix attaches](#how-a-fix-attaches)). The app's normal play enables all
-34 fixes (35 registered including the `QUIZ` option, Q11 retired), including the D1REAL timing and D1PROX
+39 fixes (40 registered including the `QUIZ` option, Q11 retired), including the D1REAL timing and D1PROX
 balance choices (owner's decision, 17 October 2026). In the app,
 `--fixes original` turns them all off and `--fixes recommended` restores the
 set; `--fix none` clears it and a following `--fix ID` selects a subset;
@@ -76,6 +76,10 @@ Status values:
 | D35 | Closed: not reproduced | DOS startup | Historical fast-machine startup failure; cause unconfirmed | - |
 | D36 | Closed: not reproduced | RSOUND.117 / Roland | Historical missing engine sound; not reproduced on available MT-32 ROMs | - |
 | D104 | Confirmed | ISOUND.117 | The PC speaker's engine note ignores the airspeed | `--fix D104` |
+| D105 | Confirmed | VGAME | Jets parked at a runway end can stand inside a building (five theatres) | `--fix D105` |
+| D106 | Confirmed | VGAME | A parked aircraft seen from above has a second shadow cutting through it | `--fix D106` |
+| D107 | Confirmed | ASOUND.117 | AdLib speech plays about 5 per cent higher than the PC speaker's | `--fix D107` |
+| D108 | Confirmed | PG.3DT | A Persian Gulf bridge's north ramp runs into the corner building of the pad at its end (96 places) | `--fix D108` |
 | Q7 | Confirmed | VGAME | Zoomed views use the frustum limit instead of object distance for detail and far clipping | `--fix Q7` |
 | Q11 | Retired (1 Nov 2026): not a defect | VGAME | Model range checks keep the low word of 32-bit offsets; the original relies on it for the two jets parked beside the Siconella tower | - (see Closed) |
 | Q12 | Confirmed | VGAME | The cannon's ground test is called with no argument and reads a stale stack word instead of the unit hit | `--fix Q12` |
@@ -660,6 +664,135 @@ Status values:
 - **Checked.** `check_d104` (fix off and on, both engines, whole and single-step): 80 runs, 0 failures. In a flight at five
   clocks the driver's word is 0, 0, 43, 176 and 289 with the fix, equal to the airspeed sent, against 23 throughout without it.
   Rendered at a standstill, the original whistles and the fixed driver is silent. Not yet listened to.
+
+### D105. Jets parked at a runway end can stand inside a building
+
+- **The original.** The per-frame world update (VGAME `0x03ADA`) parks two jets near the nearest field (`0x03F3B`): map cell = the
+  field's position (`[B2D0]`, `[B2D2]`) plus 0Ah east and `((field + slot) & 3) << 4` north, height 0, marked busy (`+18h` bit 1) so
+  approach traffic never takes them, fine position = cell << 5, heading a random 0 to 90 degrees each mission. Nothing checks what
+  stands on that spot.
+- **Observed.** The Siconella tower base in Libya, a Persian Gulf shelter and a long building in Central Europe
+  were visible in flight replays. A static scan of nine theatre snapshots found the same three layouts at 21 of 116
+  land parking positions. Aircraft on carriers use a different placement rule. Parked jets are air units with zero
+  endurance. No missile acquires them (the class-7 sweep at `0x68C0` needs non-zero endurance), but cannon tracers hit them
+  (`0x9FCC`) and the kill counts: `airunit_kill` (`0x72D8`) masks a zero-endurance unit's flags to 01C1h, so the busy bit clears,
+  and the jets are placed again, busy, at the next field visit. They never take off.
+- **Geometry.** Decode the closest detail level with `scene_mesh_decode`. At full detail the parked model is half
+  the scale of a level-one building. Compare polygon edges against triangles in both directions. The live view
+  omits hidden faces. At Gulf position `68CA:5CE0`, looking down the runway at heading 0000 shows no cut,
+  although the full mesh crosses the hidden wall. F000, E000, D000 and C000 show cuts. Use all faces for clearance.
+  For each moved unit, subtract 61 scene units (a conservative radius enclosing the jet at every heading)
+  from the horizontal distance to the nearest building box. These lower bounds allow for the wings and tail.
+
+  | Theatre | Positions | Map offset (x, y) | Minimum building gap in scene units |
+  |---|---:|---:|---:|
+  | Central Europe | 5 | +3, 0 | 51 |
+  | Kuwait (shelters) | 4 | +2, 0, nose out | 90 each side |
+  | Libya | 2 | +4, 0 | 83 |
+  | Middle East (shelters) | 3 | +2, 0, nose out | 42 each side |
+  | Persian Gulf (shelters) | 7 | +2, 0, nose out | 42 each side |
+
+  The 14 shelter positions (18 Dec) lie on a shelter's open end, two cells west of its centre line, so most of the headings the game
+  rolls put a wing through a side wall. D105 moves those jets two cells east onto the centre line and gives them heading 0, one of the
+  game's own headings: nose out, front half outside, back half inside, no part in a wall (`private/a105/shelter.c` finds no cut).
+  The first version moved them 4 east and 6 south, out of the shelter.
+
+- **Scope.** At world-update entry, D105 checks for a parked unit at zero altitude on a listed cell and changes
+  its two map coordinates and their fine equivalents. The list does not change routes, objectives, scoring rules
+  or AI; the shelter positions also set the heading (0), elsewhere the game's roll stays. A shot at the old coordinates can miss the relocated aircraft. The flight tests cover
+  the recorded inputs only. Compare the complete save directories and exit clocks with `--fix none` and
+  `--fix D105`. Use `F117_D105_LOG=1` to see which positions a route visits. `F117_D105_TRY=X:Y:DX:DY`
+  replaces the list for a single-position trial. `F117_D105_HEADING=H` overrides the heading for diagnostics.
+- **Checked (18 Dec).** All nine theatres' recorded routes, `--fix none` against `--fix D105`: same exit clock and
+  byte-identical save directories in every theatre. State hashes are identical where no listed spot is visited
+  (Middle East, North Cape, Vietnam, Korea, Central America on their routes). Mid-flight memory dumps in Libya,
+  Persian Gulf, Central Europe and Kuwait differ only in the two parked unit records and in drawing scratch
+  (DS 4B80-4C7F, 65AA-6840, C985-C9CE, D81C-D840), apart from Central Europe: there the moved jet is cheaper to
+  draw, frames come about 0.1% sooner (frame 3721 against 3717 at the same moment), as on a marginally faster
+  PC, and the mission ends the same. Before/after pictures of all 21 spots, at the mission heading and at the
+  heading that cut deepest, were taken with a render-copy staging camera and reviewed one by one.
+- **Kill test (19 Dec).** `tools/d105_kill_pilot.py` takes off from `central_europe_airair`, stays near the home field (the
+  jets follow the nearest field; 3,000 cells south or north the next field takes them) and strafes the moved jet (unit 10) with
+  the cannon. With `--fix D105` it dies at its moved spot (x 3405) at 5.060 G, without the fix at 3402 at 5.047 G; both
+  pictures show "F-1B DESTROYED BY GUNFIRE" and the mission's event lists are identical (two kill events `[3, 10]`), so the
+  scoring record is unchanged. With `--land` the pilot then goes round west of the take-off field (a right turn crosses a hill to
+  the east), lands there with the landing pilot's controls and plays the debriefing; the mission's own home (Neuberg) lies
+  behind ridges above 8,000. Both runs land safely; the debriefing reads "landed safely but failed to accomplish either assigned
+  objective", rating 0, "Friendly forces are outraged by the attack and destruction of their aircraft" (the parked jets are
+  friendly), time 07:33:52, score 0, and every saved file (`Roster.Fil` and the mission files) is byte-identical with the fix on
+  and off. The debriefing pictures that differ show the flights' small differences (ten more cannon rounds fired with the fix,
+  the map's pan caught at another moment), not the text.
+- **Scored mission (19 Dec).** `tools/airair_pilot.py --strafe-parked --debrief` (the kill pilot's `Strafer`, then the
+  `airair_type6` mission: Central Europe air-to-air, floor 11000, no nudge) destroys the parked jet, shoots down the special
+  aircraft, lands at Neuberg and lets START save the sortie. Fix off (landing aim 50): "landed safely after accomplishing the
+  primary objective", rating 89. Fix on (aim 20; aims 50, 100 and 150 crashed on landing): the same words and rating 66, with a
+  Purple Heart "for being wounded in combat". Both event logs hold the parked-jet kill `[3, 10]` twice and the primary kill
+  `[131, 15]`; they differ only in `(7, 4)` and `(5, 18)` against `(5, 20)`, the enemies' actions in two different flights.
+  The flights cannot be made identical: replaying the fix-off keys with the fix on misses the jet, as frames come about 0.1%
+  sooner (above). The scorer (END `3021`, matched `end_debrief_log_score`) weighs each record's kind and unit by class tables
+  and a factor from the pilot record (field 3Ah), and reads no position, so the moved jet's kill counts the same.
+
+### D106. A parked aircraft seen from above has a second shadow cutting through it
+
+- **The original.** The aircraft loop (VGAME `0x9C07` to `0x9CA5`) gives every aircraft below altitude 999, at
+  detail 0, a flat shadow, model 4 (page 0, three level faces, 176 wide, 256 long), at the ground's height:
+  0, or 128 over a carrier's field (`[bp-1Ch]`). It then draws the aircraft's own model 16 lower than its
+  altitude (`0x9CD4`, unless a second view is in use, `[C0A6]` bit 7). The model carries its own flat outline
+  16 below its base. An aircraft standing on the ground (altitude 0, or 128 on a deck) is therefore drawn
+  with its base 16 under the shadow's plane, which cuts through it just above the wings. Seen from above,
+  the shadow shows as a second, larger outline over the jet; seen from the ground the plane is edge-on and
+  nothing shows. The original already leaves model 4 out while `[2DF4]` is 128 (`0x9C68`).
+- **Observed (owner, 18 Dec).** "A shadow hovering above the plane as well as the shadow below." Probed in a
+  Remastered picture of a Middle East parked jet from above: the lighter outline is model 4. Drawing the jet
+  16 higher (the staging camera's altitude input) made it disappear.
+- **The fix.** The hook is the model drawing routine's entry (`0xBB0D`). Only the call from the shadow site
+  (return address `0x9CA8`, model 4) is examined: when the aircraft is drawn below the shadow's plane, the
+  call returns at once and the caller drops its arguments as after a drawing. The model's built-in outline
+  stays, so a parked jet keeps the shadow under it. Flying aircraft, and every view where the aircraft is
+  drawn at its altitude, are unchanged. Only drawing changes: no state, position or timer is written.
+  A hook inside the aircraft loop (`0x9C68`) was tried first: the render copies seldom reached it, so
+  most Remastered pictures kept the outline. A routine's entry is a call target every engine dispatches
+  through. `F117_D106_LOG=1` prints each test.
+- **Checked (18 Dec).** Nine theatres' recorded routes, `--fix none` against `--fix D106`: byte-identical save
+  directories (five files each) in all nine. Libya, Kuwait, North Cape, Korea and Central America never draw
+  a grounded aircraft's shadow on their routes: identical state hashes and exit clocks. Persian Gulf
+  (155 shadows left out), Central Europe (123), Middle East (337) and Vietnam (353) skip them while the
+  player sits on the runway; drawing less makes frames slightly cheaper, so the state hash differs and
+  the game's own exit comes 9, 65 and 101 instructions apart in three of them (of 4 to 6 billion).
+  Before/after pictures: Middle East and Persian Gulf parked jets from above with the render-copy staging
+  camera, the outline over the jet gone with D106 on and the shadow under it kept.
+
+### D107. AdLib speech plays about 5 per cent higher than the PC speaker's
+
+- **What.** ASOUND.117 sends SPEECH.117 one sample every 150 PIT counts (7,955 a second); ISOUND.117,
+  which also speaks for the Roland driver, plays it at 7,552 a second. The same words are about 5 per
+  cent higher and quicker on an AdLib (`docs/sound-code-proof.md`, "Speech rates"; heard by the owner
+  on the sound board).
+- **Fix (host only, 19 Dec).** With `adlib-speech` `dac` or `dac-levels`, the mix queues each speech
+  sample as the driver writes it and plays the queue at 7,552 a second (`src/host/audio.c`,
+  `speech_push` / `speech_take`); `opl` is unchanged. The driver's writes and timing are untouched,
+  so a word ends about 5 per cent later than its writes (0.856 s against 0.812 s for "cleared for take
+  off").
+- **Checked (19 Dec).** The AdLib replay of session 124753 ends in the same machine hash
+  (5e2a62da84cf04b2 at 2.5 G) with D107 on and off and with each speech mode (`dac`, `dac-levels`,
+  `opl`); the speech lasts 5.4 per cent longer with D107 (7,955 / 7,552 = 1.053).
+
+### D108. A Persian Gulf bridge runs into the pad at its end
+
+- **The original.** One level-one tile layout in PG.3DT (records of flag, x, z, height and model, at file offset 747 on) puts
+  a river section with a bridge (model 13F: deck 64 wide and 640 long, with ramps) at (0, 1024) and a walled pad with
+  buildings (model 128) at (256, 1536). The bridge's north ramp ends 32 units inside the pad's 64-high north-west building,
+  in all 96 places the layout is used (the owner saw it on the bridge at Madevan, 19 Dec).
+- **Audit (19 Dec).** `private/bridge/bridge.c bridges` lists every model with a raised narrow deck in the nine theatre
+  snapshots and everything whose faces meet the deck or its ramps. Bridges: 13F (Persian Gulf, Kuwait, Middle East),
+  131 (Central Europe, Korea, Vietnam) and 142 (Korea). Only the Persian Gulf's 96 meet a raised object; every other
+  bridge meets only the flat river pieces under it. The other hits (14B, 149, 13D, one per theatre) are one composite
+  whose parts meet by design, which the edge-cut audit (`private/audit105.c`) does not flag.
+- **Fix (data).** The pad's x becomes 320, 64 units east (file offset 756, 00h to 40h), leaving a 32-unit gap. With the
+  change in a snapshot, the edge-cut audit lists none of the 96 and no new pair at a 32, 48 or 64 shift.
+- **Checked (19 Dec).** The Persian Gulf route (`f117run`, to 3.3 G) with D108 off and on: saves byte-identical, the
+  same registers at the end, and the 1 MB memory differing only in that byte (41DCDh). Before/after pictures from above
+  and from the side: `Desktop/ONShots/20261219-234600-d108-bridge-pad-*-before-after.png`.
 
 ### D36. Later MT-32s play no engine sound (reported)
 

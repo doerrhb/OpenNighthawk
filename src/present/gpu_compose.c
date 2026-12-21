@@ -3,6 +3,7 @@
  * double at each tile's first pixel; the passes are the shaders in src/present/gpu. */
 #include "hw_vertex.h"
 #include "gpu_compose.h"
+#include "palette_fade.h"
 #include "drawlist.h"
 #include "diagtag.h"
 #include "tls.h"
@@ -85,6 +86,7 @@ typedef struct {
     SDL_GPUTransferBuffer *up2;             /* the game's picture, tags and palette, uploaded by the second half */
     grows rows_next, rows_last;   /* step A (gpu_compose_set_rows) */
     uint64_t rows_part, rows_whole;
+    int canvas_picture;                     /* the next finish's picture covers the canvas (gpu_compose_set_canvas_picture) */
     const void *hud_s; int hud_n;           /* GPU step A: the strokes for the next finish (gpu_compose_set_strokes) */
     SDL_GPUBuffer *hud_buf; SDL_GPUTransferBuffer *hud_up; Uint32 hud_cap;
     Uint32 up2_cap;
@@ -1488,7 +1490,9 @@ static SDL_GPUColorTargetDescription hw_target(SDL_GPUTextureFormat f, int b)
         s->color_blend_op = s->alpha_blend_op = b == HB_MIN ? SDL_GPU_BLENDOP_MIN : b == HB_ADD ? SDL_GPU_BLENDOP_ADD : SDL_GPU_BLENDOP_MAX;
     } else if (b == HB_STIP) {
         s->enable_blend = true; s->src_color_blendfactor = SDL_GPU_BLENDFACTOR_SRC_ALPHA; s->dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE_MINUS_SRC_ALPHA; s->color_blend_op = SDL_GPU_BLENDOP_ADD;
-        s->src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE; s->dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO; s->alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+        /* the alpha stays the pixel's own: the resolve reads alpha 0.7..0.8 as the deferred flash's mark (hw.hlsl rps), and a stipple's alpha is its
+         * opacity, so a true-blend cell (R113) of opacity 179..204 came out as palette colour 0Dh (18 Dec; the original's half never fell in that band) */
+        s->src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ZERO; s->dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE; s->alpha_blend_op = SDL_GPU_BLENDOP_ADD;
     }
     return t;
 }
@@ -1827,6 +1831,33 @@ static inline int hw_emit_poly(hw_build_ctx *x, hw_chunk *ck, const gpu_compose_
         if (*run_k) tie_scale = *run_k < 64 ? tie_tbl[*run_k] : pow(0.9999, (double)*run_k);
         *prev_obj = obj;
     }
+    /* A stipple takes the tie scale of the run it falls in: it is laid over what that run's last face drew (an R113 true-blend cell over its own solid cell,
+     * all of one sprite's cells one owner), which the exact compositor compares by the depth stored, iz >= 0.9999 d; unscaled, it lay behind a run's later
+     * faces (up to 1 / 0.9999^k nearer) and failed, so the hardware path showed the stepped picture (18 Dec). At a chunk's start the run is found as a face finds it. */
+    else if (x->poly_tie && r_kind == REMASTER_T_LOGIC && r_op == REMASTER_STIPPLE) {
+        if (*prev_obj == 0xFFFFFFFFu) {
+            uint32_t obj = 0xFFFFFFFFu; int n = -1;
+            for (uint32_t j = rec_idx; j-- > 0; ) {
+                uint32_t qo; int qc;
+                if (is_raw) {
+                    const remaster_prim *q = &((const remaster_prim *)in->raw_prims)[j];
+                    unsigned tmp_idx = 0;
+                    qc = q->kind == SCENE_POLYGON && q->n >= 3 && !remaster_extended_water_cut(q) && word_style(q->colour_word, q->darken, &tmp_idx) == 0 &&
+                         q->owner != 0xFFFFF7FEu && !(x->ground_ties && (q->owner & 0x800u));
+                    qo = q->owner >> 12;
+                } else {
+                    const gpu_trace_rec *q = trace_record_at(in, j);
+                    qc = hw_tie_counted(x, q); qo = q->paint_owner >> 12;
+                }
+                if (!qc) continue;
+                if (obj == 0xFFFFFFFFu) obj = qo;
+                else if (qo != obj) break;
+                n++;
+            }
+            if (obj != 0xFFFFFFFFu) { *prev_obj = obj; *run_k = n; }
+        }
+        if (*prev_obj != 0xFFFFFFFFu && *run_k) tie_scale = *run_k < 64 ? tie_tbl[*run_k] : pow(0.9999, (double)*run_k);
+    }
     float px_[40], py_[40], pd[40];
     const double d_scale = sc * (double)DS / tie_scale;
     int all_front = r_n >= 3 && r_n <= 40;
@@ -1862,7 +1893,7 @@ static inline int hw_emit_poly(hw_build_ctx *x, hw_chunk *ck, const gpu_compose_
     if (x->ground_ties && r_kind == REMASTER_T_POLYGON && sk == HK_POLY && (r_paint_owner >> 12) != 0) sk = HK_OBJ;
     if (r_kind == REMASTER_T_LOGIC) {
         idx = r_value & 255u;
-        if (r_op == REMASTER_STIPPLE) { sk = HK_STIP; own = 2; col0 = in->palette[r_value & 255]; }
+        if (r_op == REMASTER_STIPPLE) { sk = HK_STIP; own = 2 | (r_value >> 8 & 255u) << 16; col0 = in->palette[r_value & 255]; }   /* bits 16..23: R113 opacity (hw.hlsl) */
         else if (r_op == REMASTER_OR) { sk = HK_OR; own = 1 | (r_value == 0x80 ? 4u : 0u); }
         else { sk = HK_AND; own = 1; }
     }
@@ -2107,7 +2138,7 @@ static void hw_build_job(void *vc, int k)
                 if (style >= 1) {
                     const uint8_t op = (uint8_t)(style == 1 ? REMASTER_AND : style == 2 ? REMASTER_OR : REMASTER_STIPPLE);
                     if (!hw_emit_poly(x, ck, in, &cur, &curfirst, &prev_obj, &run_k, tie_tbl, inv_fw2, inv_fh2,
-                                      REMASTER_T_LOGIC, op, idx, 0, 0, 0,
+                                      REMASTER_T_LOGIC, op, idx | (unsigned)pr->alpha << 8, 0, 0, 0,
                                       pr->v, pr->n, NULL, cx, cy, sx, sy, nz, sc, i, 1)) return;
                 } else {
                     if (!hw_emit_poly(x, ck, in, &cur, &curfirst, &prev_obj, &run_k, tie_tbl, inv_fw2, inv_fh2,
@@ -2843,10 +2874,27 @@ void gpu_compose_set_rows(gpu_compose *g, uint64_t key, int w, int y0, int y1)
     GS(g)->rows_next.key = key; GS(g)->rows_next.w = w; GS(g)->rows_next.y0 = y0; GS(g)->rows_next.y1 = y1;
 }
 
+void gpu_compose_set_canvas_picture(gpu_compose *g)
+{
+    if (g) GS(g)->canvas_picture = 1;
+}
+
 int gpu_compose_finish(gpu_compose *g, const uint8_t *src, const uint8_t *tag, const uint8_t *dac, uint32_t *wide_out)
 {
-    if (!g || !GS(g)->begun || !src || !tag || !dac) return 0;
+    if (!g) return 0;
+    const int canvas_picture = GS(g)->canvas_picture;
+    GS(g)->canvas_picture = 0;
+    if (!GS(g)->begun || !src || !tag || !dac) return 0;
     GS(g)->begun = 0;
+    if (canvas_picture) {
+        gpu_compose_in *p = &GS(g)->params;
+        p->w = p->tw; p->xoff = 0; p->x0 = 0; p->x1 = p->tw; p->y0 = 0; p->y1 = p->h;
+        GS(g)->npix_game = (size_t)p->tw * p->h;
+        GS(g)->game_bytes = (Uint32)((GS(g)->npix_game + 7) & ~(size_t)3);
+        if (!gbuf_ensure(g->dev, &GS(g)->src, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, GS(g)->game_bytes) ||
+            !gbuf_ensure(g->dev, &GS(g)->tag, SDL_GPU_BUFFERUSAGE_COMPUTE_STORAGE_READ, GS(g)->game_bytes)) return 0;
+        GS(g)->hud_n = 0;
+    }
     const int w = GS(g)->params.w, h = GS(g)->params.h, tw = GS(g)->params.tw, rw = GS(g)->params.rw > 0 ? GS(g)->params.rw : tw, rh = GS(g)->params.rh > 0 ? GS(g)->params.rh : h, own_size = rw != tw || rh != h;
     if (g->targets[0] && GS(g)->hw_used && (g->tgt_w != rw || g->tgt_h != rh)) return 0;      /* the window changed size after the first half */
     uint32_t *own_out = NULL;
@@ -2889,7 +2937,7 @@ int gpu_compose_finish(gpu_compose *g, const uint8_t *src, const uint8_t *tag, c
             memcpy(m, src, np); memset(m + np, 0, off_tag - np);
             memcpy(m + off_tag, tag, np); memset(m + off_tag + np, 0, off_dac - off_tag - np);
         }
-        memcpy(m + off_dac, dac, 768);
+        palette_fade_expand8(dac, m + off_dac);      /* eight bits a channel: the dusk fade's colours, else v << 2 | v >> 4 (the shaders read them as they are) */
         if (late_palette) {
             const uint8_t *flash = dac + 3 * 0x0D;
             memset(m + off_pal, 0, 256);

@@ -14,7 +14,7 @@ conclusion and where the evidence is. Private evidence lives under
   compressed updates/s
   ([production candidate](#production-fifteen-step-candidate-accepted-18-october),
   [broader validation](#fifteen-step-play-mode-validation)). Normal play enables every
-  fix, D1REAL and D1PROX included (owner, 17 October; thirty-three now: Q11 was retired on 1 November). With
+  fix, D1REAL and D1PROX included (owner, 17 October; thirty-nine now, Q11 retired on 1 November). With
   D1REAL the world clock runs at real time while the emulated CPU keeps up:
   60 MIPS does in every validated scene; 40 falls behind in North Cape's
   compressed flight.
@@ -653,7 +653,7 @@ undocumented historical fixed target or equate virtual MIPS with a period
 CPU. They ran before the default changed, with no runtime change, and with
 the fifteen fixes normal play had then (D1, D1TTL, D1SLOT, D1PROX, D1REAL,
 D1ACCEL, D2, D3, D4, D5, D6, D8, D11, D12, D34); the nineteen added on 25
-October, which brought normal play to thirty-four ([bugs.md](bugs.md); thirty-three since Q11 was retired on 1 November), were
+October, which brought normal play to thirty-four ([bugs.md](bugs.md); thirty-nine now, Q11 retired on 1 November), were
 not part of them. The previous eight/20 mode stays available
 (`--sim-hz 8 --ips 20000000`); reference runners and legacy recordings keep
 their own defaults. 15/40 is not used: its undamaged compressed North Cape
@@ -889,3 +889,65 @@ unfixed 40 MIPS flights showed no fault.
 branch in real play. The audit's other candidate, `0x2BFE` inside
 `game_input` (a terrain-distance value truncated after a signed IMUL), was
 never pursued and remains an open, unweighted lead.
+
+## Era PC clocks (18 December 2026)
+
+Superseded 19 December: the clocks now match 86Box in a low flight ([below](#a-busier-scene-19-december-2026)).
+For the era PC speeds (owner issue R115), first: a clock of the DOSBox-style model for each 86Box processor
+of the [same-scene comparison](#same-scene-cpu-comparison), chosen to give 86Box's S and frames a
+second on the parked jet (`boot_to_flight`, fixes off, 300 seconds, `tools/speed_sweep.py`; results in
+`D:/F117A-Scratch-Files/period-sweep`).
+
+| Era PC | 86Box fps / S / clock ratio | Clock | This model fps / S / clock ratio |
+|---|---|---|---|
+| 386DX-25 | 5.23 / 4 / 1.306 | 3.8 M | 5.24 / 4 / 1.310 |
+| 386DX-33 | 6.37 / 5 / 1.272 | 4.5 M | 6.31 / 5 / 1.264 |
+| 386DX-40 | 7.01 / 6 / 1.167 | 5.35 M | 7.26 / 6 / 1.210 |
+| 486DX-25 (as a 486SX-25) | 7.78 / 6 / 1.300 | 5.75 M | 7.77 / 6 / 1.295 |
+| 486DX-33 | 8.76 / 7 / 1.256 | 6.5 M | 8.76 / 7 / 1.254 |
+
+No clock gives both 86Box's S 6 and its 7.0 frames a second for the 386DX-40: S moves from 5 to 6
+between 5.25 M (7.01 fps, S 5) and 5.35 M. The 386 cycle profile (`--timing 386`) runs 6 to 10% fast
+against these 86Box figures with cached memory (25 MHz 5.55 fps, 33 MHz 6.91, 40 MHz 7.72;
+`F117R_TIMING=386dx25` and `386dx40` use 86Box's bus divider for the VGA), and with the board's
+uncached memory it is too slow at 25 MHz (4.36 fps) and the sweep's front end does not reach VGAME at
+33 and 40. Only the parked jet was compared at first; the busier scene below follows. Some clocks (3.85, 5.3 M) did not reach VGAME in the sweep: its scaled
+front-end inputs, not the game.
+
+### A busier scene (19 December 2026)
+
+The closed-loop supply drop (`cargo_pilot`: take-off, a low flight over the Persian Gulf, the drop) flown on
+86Box (`tools/b86_cargo_pilot.py`, MS-DOS 5.00 profile, processor changed only) and on this model
+(`tools/cargo_pilot.py` at the era clock, the front recording's clocks scaled by clock / 9 M and the take-off
+keys at the same emulated seconds). START seeds the mission from the BIOS tick, which a slower front end
+reaches later: the boot time was moved back 824 ms (3.8 M) and 275 ms (6.5 M), found by trying whole
+ticks, so every flight draws the 9 M mission (objective 3, target 24 at 10496, 3840; 86Box stages the
+same seed). Fixes off. Frames a second = mission-clock steps x S, from the 200 ms samples after 5 s.
+
+| Era PC | 86Box fps / S / clock ratio | Clock | This model fps / S / clock ratio | fps |
+|---|---|---|---|---|
+| 386DX-25 | 4.31 / 3 / 1.224 | 3.8 M | 3.84 / 3 / 1.229 | -11% |
+| 486DX-33 | 7.93 / 6 / 1.217 | 6.5 M | 6.56 / 5 / 1.245 | -17% |
+
+Below 600 above ground only: 386DX-25 4.13 against 3.76 (-9%), 486DX-33 7.88 against 6.52 (-17%). The mission
+clock ratios agree within 2.3%: S follows the frame rate. In flight the model is slower than 86Box, more
+so on the 486, while on the parked jet it matches within 1%: one rate for every instruction cannot fit both.
+
+**Retuned to the flight (owner, 19 December: match the flight, where the game is played).** All five 86Box
+processors flown in this scene, and this model at clocks found by interpolation and checked by flying each (the
+boot shift found again for each clock, 3 to 13 ticks). The flights are closed-loop, so a clock's figure carries about
+1% of noise (7.8 M gave 8.01, 7.85 M 7.98).
+
+| Era PC | 86Box fps / S | Clock | This model fps / S | fps | Parked jet: 86Box / this model |
+|---|---|---|---|---|---|
+| 386DX-25 | 4.31 / 3 | 4.15 M | 4.25 / 3 | -1.3% | 5.23 / 5.73 (+9.5%) |
+| 386DX-33 | 5.49 / 5 | 5.4 M | 5.52 / 4 | +0.5% | 6.37 / 7.30 (+14.6%) |
+| 386DX-40 | 5.99 / 5 | 5.8 M | 5.95 / 5 | -0.7% | 7.01 / 7.77 (+10.8%) |
+| 486DX-25 (as a 486SX-25) | 6.65 / 5 | 6.55 M | 6.65 / 5 | 0.0% | 7.78 / 8.76 (+12.6%) |
+| 486DX-33 | 7.93 / 6 | 7.85 M | 7.98 / 6 | +0.6% | 8.76 / 10.56 (+20.6%) |
+
+The 86Box 386DX-33 flight left VGAME after its 338 s of samples, with the pilot's check "expected one impact"
+failing; the rate is taken from the flight before that. At 5.3 M the scaled front end never reaches VGAME at any boot shift
+(as in the parked-jet sweep), so that clock is untested. Parked-jet figures: `tools/speed_sweep.py`,
+`boot_to_flight`, 300 s, fixes off. Evidence: `D:/F117A-Scratch-Files/era86-1219` (flights, `analyse.py`,
+`era_run.py` for one clock: scaled front, seed search, flight; `parked/`).

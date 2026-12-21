@@ -52,6 +52,8 @@
 #include "sidecar.h"
 #include "soundpolicy.h"
 #include "remaster_live.h"
+#include "cockpit_ext.h"
+#include "palette_fade.h"
 #include "tls.h"
 #include "remaster_scene.h"
 #include "gpu_compose.h"
@@ -586,6 +588,8 @@ static int gpu_compose_finish_cb(const uint8_t *src, const uint8_t *tag, const u
     if (src == g_live.shown_hi && tag == g_live.shown_tag) gpu_compose_set_rows(g_gpu, g_live.shown_key, 320 * g_scale, g_live.shown_y0, g_live.shown_y1);   /* step A: the rows the HUD changed */
     else gpu_compose_set_rows(g_gpu, 0, 0, 0, 0);
     gpu_compose_set_strokes(g_gpu, src == g_live.shown_hi && g_live.shown_strokes ? g_live.sink.s : NULL, src == g_live.shown_hi ? g_live.shown_strokes : 0);   /* GPU step A: the HUD strokes */
+    cockpit_ext_pic ext;
+    if (cockpit_ext_is(src, &ext)) { gpu_compose_set_canvas_picture(g_gpu); gpu_compose_set_rows(g_gpu, ext.key, ext.w, ext.y0, ext.y1); }                 /* a cockpit side view extended to the canvas */
     const int ok = gpu_compose_finish(g_gpu, src, tag, dac, tex && !both ? NULL : wide_out);
     if (ok && (tex || (check && wide_out))) g_gpu_tex_fresh = 1;
     if (ok && check && wide_out) {                                           /* the texture against the readback buffer, every 60th picture */
@@ -612,6 +616,18 @@ static int gpu_compose_finish_cb(const uint8_t *src, const uint8_t *tag, const u
     }
     SDL_UnlockMutex(g_gpu_lock);
     return ok;
+}
+/* The cockpit's side views in a wide window (Remastered, --extended-cockpit, on by default): their artwork from the install and the patches, read once, when Remastered first
+ * needs it. F117_EXTENDED_COCKPIT=0 or 1 overrides the setting (tests). */
+static int g_ext_cockpit = 1;
+static const char *g_ext_data;
+static void ext_cockpit_apply(void)
+{
+    static int loaded;
+    const char *e = getenv("F117_EXTENDED_COCKPIT");
+    const int on = e && *e ? *e != '0' : g_ext_cockpit;
+    if (on && !loaded && g_remaster && g_ext_data) { loaded = 1; cockpit_ext_load(g_ext_data); }
+    cockpit_ext_enable(on);
 }
 /* The GPU compositor and GPU presentation (F117_GPU_COMPOSE, F117_GPU_PRESENT) are on by default in Remastered with a real display (6 November
  * 2026, the owner: at 3840 x 2160 the CPU compositor fell to 7 to 30 pictures a second and slowed the game; the GPU held 50 to 60). Off when
@@ -1276,7 +1292,7 @@ static void pw_release_ex(int block)
 /* Stage A of the pipeline (on its own thread): the GPU compositor's setup for the scene committed for this picture, the same call the legacy worker makes first. */
 static void pw_release(void) { pw_release_ex(0); }
 
-/* The copy ahead (R101, owner 10 Dec: one frame of latency for headroom; on by default, F117_COPY_AHEAD=0 off): the render copy of the next picture runs on its own thread. At the end of a pass that
+/* The copy ahead (R101; since 19 Dec off at 60 Hz, where it added one frame of latency and 4K holds 60 on all eight flights without it, and on with High-refresh; F117_COPY_AHEAD=1/0 forces it): the render copy of the next picture runs on its own thread. At the end of a pass that
  * handed a picture to the worker, the main thread publishes and plans the next picture as the early copy would at the start of the next pass, and this thread runs
  * its copy while the main thread presents and runs the game's next step; the next pass takes the finished copy where the early copy ran. For a given clock the
  * plan and so the copy are the same as without it; the picture is drawn one pass later. The copy works on snapshot machines and writes only its record list and
@@ -1640,9 +1656,7 @@ static void convert_fine(const uint8_t *dac, const uint8_t *src, uint32_t *dst, 
 {
     uint32_t pal[256];
     for (int k = 0; k < 256; k++) {
-        const uint8_t *c = &dac[3 * k];
-        pal[k] = 0xFF000000u | (uint32_t)((c[0] << 2) | (c[0] >> 4)) << 16 |
-                 (uint32_t)((c[1] << 2) | (c[1] >> 4)) << 8 | (uint32_t)((c[2] << 2) | (c[2] >> 4));
+        pal[k] = palette_fade_colour(dac, (unsigned)k);   /* the dusk fade's colour while the entry fades, else v << 2 | v >> 4 */
     }
     const size_t band = n / (PAL_HELPERS + 1);
     for (int h = 0; h < PAL_HELPERS; h++) {
@@ -1673,6 +1687,14 @@ static void on_opl(void *u, uint64_t icount, uint8_t reg, uint8_t val)
              * Music tables flank the effects table. Channels 6-8 carry effects. */
             unsigned tune = sound_word(0x190a + (reg - 0xb0) * 0x1e + 14);
             if ((tune >= 0x766 && tune <= 0xe24) || (tune >= 0xfe0 && tune <= 0x154c)) kind = SP_MUSIC;
+        }
+        /* R118: the sample byte a speech level was made from - carried by D2's scheduled writes, or, in ASOUND's own loop (its OUT at
+         * CS:0D4Ch, file offset 28ACh), still under DS:SI. D107 plays the speech at the speaker driver's pitch. */
+        if (g_driver == 'A' && reg == 0x43) {
+            if (H.m.opl_src) audio_speech_source(H.audio, (uint8_t)(H.m.opl_src - 1));
+            else if (H.m.cpu.ip == 0x0D4C || H.m.cpu.ip == 0x0D4D)
+                audio_speech_source(H.audio, H.m.mem[(((unsigned)H.m.cpu.seg[S_DS] << 4) + H.m.cpu.r[R_SI]) & 0xfffff]);
+            audio_set_speech_pitch(H.audio, fixes_is_on("D107"));
         }
         audio_opl_voice(H.audio, icount, reg, val, kind);
     }
@@ -1996,6 +2018,10 @@ static int dev_index(SDL_JoystickID id)
 /* the device a control names: the first connected one when it names none */
 static int dev_find(const jm_source *s)
 {
+    if (s->kind == JM_PAD_BUTTON || s->kind == JM_PAD_HALF) {           /* a gamepad's own numbering: only a gamepad has it */
+        for (int i = 0; i < g_ndev; i++) if (g_dev[i].pad && (!s->device[0] || (g_dev[i].ordinal == s->ordinal && !strcmp(g_dev[i].name, s->device)))) return i;
+        return -1;
+    }
     if (!s->device[0]) return g_ndev ? 0 : -1;
     for (int i = 0; i < g_ndev; i++) if (g_dev[i].ordinal == s->ordinal && !strcmp(g_dev[i].name, s->device)) return i;
     return -1;
@@ -2011,8 +2037,35 @@ static int src_raw(const jm_source *s, int *present)
     case JM_AXIS: case JM_HALF: return SDL_GetJoystickAxis(g_dev[d].joy, s->index);
     case JM_BUTTON: return SDL_GetJoystickButton(g_dev[d].joy, s->index);
     case JM_HAT: return SDL_GetJoystickHat(g_dev[d].joy, s->index);
+    case JM_PAD_BUTTON: return SDL_GetGamepadButton(g_dev[d].pad, (SDL_GamepadButton)s->index);
+    case JM_PAD_HALF: return SDL_GetGamepadAxis(g_dev[d].pad, (SDL_GamepadAxis)s->index);
     default: *present = 0; return 0;
     }
+}
+
+/* A control's game key (joy-keys, R117): "Shift+" holds Shift around the key. With look on hold (the default), letting go
+ * of a control that chose one of the four looks (Shift / . , M) presses F1, the cockpit, but only while the game still
+ * shows the view that control chose ([C0A6]); a view picked since by anything else is left alone. Key presses only:
+ * recorded and replayed like the keyboard's, the game's logic untouched. */
+static int g_look_view;                /* the view the last control's look chose, while it is held; 0 none */
+static uint64_t g_f1_up_ns;            /* the centring F1's release, due at this host time; 0 none */
+static void joy_key(const char *name, int down, uint64_t now_ns)
+{
+    const int shift = !strncmp(name, "Shift+", 6);
+    const SDL_Scancode sc = SDL_GetScancodeFromName(shift ? name + 6 : name);
+    if (sc == SDL_SCANCODE_UNKNOWN) return;
+    if (down) { if (shift) key_event(SDL_SCANCODE_LSHIFT, 1); key_event(sc, 1); }
+    else { key_event(sc, 0); if (shift) key_event(SDL_SCANCODE_LSHIFT, 0); }
+    const int view = jm_look_view(name);
+    if (!view) return;
+    if (down) { g_look_view = view; return; }
+    if (g_jm.look_latch || g_look_view != view) return;
+    g_look_view = 0;
+    if (!g_vgame_ds || g_f1_up_ns) return;
+    const unsigned at = (((unsigned)g_vgame_ds << 4) + 0xC0A6u) & 0xFFFFFu;
+    if ((H.m.mem[at] | H.m.mem[(at + 1) & 0xFFFFFu] << 8) != view) return;
+    key_event(SDL_SCANCODE_F1, 1);
+    g_f1_up_ns = now_ns + 60000000u;                                     /* held 60 ms, as the throttle's pulses */
 }
 
 /* The game's key pulses for the throttle and switches: one at a time, held 60 ms, with Shift for + and _. */
@@ -2381,6 +2434,7 @@ static void joy_save_lists(const char *settings_path)
     char list[JM_MAX_KEYS * (JM_DEVICE_NAME + JM_KEYNAME + 16)];
     joymap_format_keys(&g_jm, list, sizeof list);
     joy_save(settings_path, "joy-keys", list);
+    joy_save(settings_path, "joy-keys-version", JM_KEYS_VERSION);       /* the list is the player's own now, defaults included */
     joymap_format_switches(&g_jm, list, sizeof list);
     joy_save(settings_path, "joy-switches", list);
 }
@@ -2598,6 +2652,49 @@ static int find_mt32_roms(const char *dir, const char **ctrl, const char **pcm, 
  * folder, never in it: the game sees only its own files. Crossing between the original game (every fix
  * off) and a fixed set warns once, since a saved state one setting produces may be one the other never
  * could; other changes of the set pass silently. */
+/* R115 (owner, 18 Dec 2026): with no fix holding the pace (D1REAL off), the game runs at the pace of a PC of its era, not a
+ * modern machine's. Each era PC is a clock of this machine's DOSBox-style model tuned to 86Box's processor in a low flight
+ * (owner, 19 Dec: match the flight, where the game is played): the same frames a second within 1.3% (docs/speed-sweep.md,
+ * "A busier scene"); on the parked jet these run 10 to 21% faster than 86Box. Modern, or an Advanced override (a timing model or
+ * a clock other than the default), leaves the machine as it was. A replay brings its own clock. */
+static const char *g_era_pc;                 /* --era-pc / era-pc in f117a.ini; NULL: never chosen */
+static uint64_t era_clock(const char *v)
+{
+    static const struct { const char *name; uint64_t ips; } ERA[] = {
+        { "386DX-25", 4150000ull }, { "386DX-33", 5400000ull }, { "386DX-40", 5800000ull },
+        { "486SX-25", 6550000ull }, { "486DX-33", 7850000ull } };
+    for (size_t i = 0; v && i < sizeof ERA / sizeof ERA[0]; i++) if (!strcmp(v, ERA[i].name)) return ERA[i].ips;
+    return 0;
+}
+static int pace_held_by_fixes(void)
+{
+    char cur[1024];
+    fixes_enabled(cur, sizeof cur);
+    for (const char *p = cur; (p = strstr(p, "D1REAL")) != NULL; p += 6)
+        if ((p == cur || p[-1] == ' ' || p[-1] == ',') && (p[6] == 0 || p[6] == ' ' || p[6] == ',')) return 1;
+    return 0;
+}
+/* A player who chose no era PC yet (an f117a.ini from before 18 Dec), without a fix holding the pace: asked once, the answer
+ * saved. Never asked in a test run (hidden window, an autotest) or without a settings file. */
+static void era_offer(SDL_Window *win, const char *settings_path)
+{
+    if (g_era_pc || !settings_path[0] || getenv("F117_HIDDEN_WINDOW") || getenv("F117_SETTINGS_AUTOTEST") || getenv("F117_SHOT_AUTOTEST")) return;
+    static const SDL_MessageBoxButtonData buttons[] = {
+        { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Use a 486DX-33" },
+        { SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Keep modern speed" },
+    };
+    const SDL_MessageBoxData box = { SDL_MESSAGEBOX_INFORMATION, win, "F-117A",
+        "You are playing without the real-time fixes, so the game's pace depends on the PC it runs on.\n\n"
+        "On a modern PC it runs faster than on any PC of 1991, which changes the game (enemy missiles hit less often). "
+        "Play at the pace of a 486DX-33, the best PC of its day?\n\n"
+        "You can change this at any time: press ` and choose PC of the era.",
+        2, buttons, NULL };
+    int pressed = 0;
+    const int use = SDL_ShowMessageBox(&box, &pressed) && pressed == 1;
+    g_era_pc = use ? "486DX-33" : "Modern";
+    joy_save(settings_path, "era-pc", g_era_pc);
+}
+
 static void save_fixset_check(const char *save, SDL_Window *win)
 {
     char path[760], cur[512], prev[512] = { 0 };
@@ -2611,7 +2708,7 @@ static void save_fixset_check(const char *save, SDL_Window *win)
         prev[n] = 0;
         prev[strcspn(prev, "\r\n")] = 0;
         fclose(f);
-        if (!prev[0] != !cur[0]) {
+        if (!prev[0] != !cur[0] && !getenv("F117_HIDDEN_WINDOW")) {   /* a hidden test run shows no dialog: one reached the owner's screen (18 Dec) */
             char text[400];
             snprintf(text, sizeof text,
                      "These saves were last played %s, and this session plays %s.\n\n"
@@ -2747,6 +2844,7 @@ static void app_module_load(void *user, machine_t *m, const char *name, const ui
         if (!SDL_strcasecmp(name, "VGAME.EXE")) {
             if (g_remaster && !g_rlive) {
                 g_rlive = remaster_live_new(960, 720);
+                ext_cockpit_apply();
                 if (!g_gpu) gpu_compose_start();
                 if (g_scale >= 1) { const int ww = wide_width(); if (ww) wide_prepare(ww); }
             }
@@ -3502,7 +3600,7 @@ int main(int argc, char **argv)
             else { fprintf(stderr, "unknown option %s\n", a); return 2; }
             i++;
         }
-        else if ((!strcmp(a, "--joystick") || !strcmp(a, "--key-stick") || !strncmp(a, "--joy-", 6)) && v) {   /* joymap.h */
+        else if ((!strcmp(a, "--joystick") || !strcmp(a, "--key-stick") || !strcmp(a, "--look") || !strncmp(a, "--joy-", 6)) && v) {   /* joymap.h */
             if (!joymap_set_option(&g_jm, a + 2, v)) { fprintf(stderr, "%s: not a valid value: %s (see docs/controllers.md)\n", a, v); return 2; }
             i++;
         }
@@ -3544,8 +3642,9 @@ int main(int argc, char **argv)
         }
         else if (!strcmp(a, "--adlib-speech") && v) {
             if (!strcmp(v, "dac")) speech_dac = 1;
+            else if (!strcmp(v, "dac-levels")) speech_dac = 2;
             else if (!strcmp(v, "opl")) speech_dac = 0;
-            else { fprintf(stderr, "--adlib-speech takes dac or opl\n"); return 2; }
+            else { fprintf(stderr, "--adlib-speech takes dac, dac-levels or opl\n"); return 2; }
             i++;
         }
         else if (!strcmp(a, "--speaker") && v) {
@@ -3564,6 +3663,10 @@ int main(int argc, char **argv)
                 fprintf(stderr, "--sim-hz requires 8 or 15\n"); return 2;
             }
             sim_hz = (unsigned)atoi(v); i++;
+        }
+        else if (!strcmp(a, "--era-pc") && v) {
+            if (!era_clock(v) && strcmp(v, "Modern")) { fprintf(stderr, "--era-pc takes 386DX-25, 386DX-33, 386DX-40, 486SX-25, 486DX-33 or Modern\n"); return 2; }
+            g_era_pc = v; i++;
         }
         else if (!strcmp(a, "--timing") && v) {
             /* dosbox (the default): this machine's instruction model, run by the app at 60 million
@@ -3646,6 +3749,10 @@ int main(int argc, char **argv)
             if (strcmp(v, "wide") && strcmp(v, "4:3")) { fprintf(stderr, "--remaster-view takes wide or 4:3\n"); return 2; }
             g_view_choice = v; i++;
         }
+        else if (!strcmp(a, "--extended-cockpit") && v) {              /* Remastered: the side views' artwork continued to a wide window's edges */
+            if (strcmp(v, "yes") && strcmp(v, "no")) { fprintf(stderr, "--extended-cockpit takes yes or no\n"); return 2; }
+            g_ext_cockpit = !strcmp(v, "yes"); i++;
+        }
         else if (!strcmp(a, "--model-detail") && v) {                  /* Remastered: full (every model at its finest version) or original (by distance) */
             if (strcmp(v, "full") && strcmp(v, "original")) { fprintf(stderr, "--model-detail takes full or original\n"); return 2; }
             g_detail_choice = v; remaster_scene_set_full_detail(!strcmp(v, "full")); i++;
@@ -3716,10 +3823,10 @@ int main(int argc, char **argv)
                 "             [--master-volume 0..100] [--music-volume 0..100] [--effects-volume 0..100] [--speech-volume 0..100]\n"
                 "             [--mac-volume 0..200] [--roland-volume 0..200] [--adlib-volume 0..200] [--speaker-volume 0..200]\n"
                 "             [--mac-only-sounds yes|no] [--mac-engine yes|no]\n"
-                "             [--exit-after CLOCKS] [--opl dbopl|nuked] [--speaker realsound|pwm] [--adlib-speech dac|opl]\n"
+                "             [--exit-after CLOCKS] [--opl dbopl|nuked] [--speaker realsound|pwm] [--adlib-speech dac|dac-levels|opl]\n"
                 "             [--audio-queue-log FILE]\n"
                 "             [--presentation original|enhanced|remastered] [--fixes original|recommended|custom] [--sound ask|adlib|roland|speaker] [--watch latest|SESSION] [--seek SECONDS]\n"
-                "             [--draw-distance maximum|far|near|original|N] [--dot-distance original|near|far|maximum] [--far-light-size original|perspective] [--map-marker triangle|original] [--map-marker-size N] [--map-marker-angle N] [--map-marker-outline N] [--pick-order exact|fast] [--remaster-view wide|4:3] [--model-detail full|original]\n"
+                "             [--draw-distance maximum|far|near|original|N] [--dot-distance original|near|far|maximum] [--far-light-size original|perspective] [--map-marker triangle|original] [--map-marker-size N] [--map-marker-angle N] [--map-marker-outline N] [--pick-order exact|fast] [--remaster-view wide|4:3] [--extended-cockpit yes|no] [--model-detail full|original]\n"
                 "             [--crt] [--crt-scanlines 0|25|50|75|100] [--crt-lines 200|240|400|480] [--crt-beam sharp|soft|bloom]\n"
                 "             [--crt-mask] [--crt-mask-type aperture|slot|shadow] [--crt-brightness 100|115|130|145] [--crt-glow] [--crt-curve off|subtle|medium] [--shader PRESET.slangp] [--shader-lines N (default 400, 0 = full picture)] [--shader-pictures all|original] [--shader-params \"name=value;...\"]\n"
                 "             [--colourblind off|protanopia|deuteranopia|tritanopia] [--subtitles]\n"
@@ -3727,7 +3834,7 @@ int main(int argc, char **argv)
 "             [--high-refresh off|auto|on] [--vsync yes|no] [--low-latency yes|no] [--screen-shake yes|no]\n"
                 "             [--screenshots DIR] [--mac-sounds DIR] [--music-source default|mac|dos] [--sound-source default|mac|dos] [--adlib-effects | --no-adlib-effects] [--cockpit-overlay | --no-cockpit-overlay]\n"
                 "             [--remap A:B] [--pad-deadzone N] [--pad-fire1 N] [--pad-fire2 N] [--pad-invert-x Y|N] [--pad-invert-y Y|N] [--pad-keys B:KEY,...]\n"
-                "             [--joystick auto|yes|no] [--key-stick yes|no] [--joy-stick-x|--joy-stick-y|--joy-throttle|--joy-fire1|--joy-fire2 CONTROL]\n"
+                "             [--joystick auto|yes|no] [--key-stick yes|no] [--look hold|latch] [--joy-stick-x|--joy-stick-y|--joy-throttle|--joy-fire1|--joy-fire2 CONTROL]\n"
                 "             [--joy-keys CONTROL:KEY|...] [--joy-switches CONTROL:gear|flaps|brakes|...] (docs/controllers.md)\n"
                 "             [--mt32-seed N] [--coverage FILE] [--replay-fixes log|cli]\n"
                 "             [--audio-dump FILE] [--present scan|replay|interp|rerun] [--present-scale N]\n"
@@ -3738,6 +3845,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    joymap_finish(&g_jm);                                                 /* joy-keys from before the gamepad defaults get them */
     hud_overlay_map_triangle(g_remaster && strcmp(g_marker_choice, "original"));
     if(getenv("F117_SETTINGS_TRACE"))fprintf(stderr,"[settings-start] child=%d sound=%c presentation=%s ips=%llu\n",
         g_settings_child,g_setup_sound ? g_setup_sound : '?',g_remaster ? "remastered" : g_replay==2 ? "enhanced" : "original",(unsigned long long)ips);
@@ -4063,6 +4171,15 @@ int main(int argc, char **argv)
     if (replay && getenv("F117_SHOT_AUTOTEST")) g_shot_legacy = 1;
     if (!time_us) time_us = machine_local_time_us();
     if (!replay) save_fixset_check(save, win);      /* a replay brings its recorded set */
+    if (!replay && !pace_held_by_fixes()) {         /* R115: the era PC's pace, unless overridden */
+        const char *t = getenv("F117R_TIMING");
+        const int overridden = ips != MACHINE_APP_IPS || (t && *t);
+        if (!overridden) era_offer(win, settings_path);
+        if (!overridden && era_clock(g_era_pc)) {
+            ips = era_clock(g_era_pc);
+            fprintf(stderr, "[era-pc] %s: %llu instructions a second\n", g_era_pc, (unsigned long long)ips);
+        }
+    }
     if (!machine_boot(&H.m, H.mem, data, save, "F117.COM", ips, time_us, &hooks)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "F-117A", H.m.fault, win);
         return 1;
@@ -4159,7 +4276,9 @@ int main(int argc, char **argv)
               audio_queue_log);
     if (audio_queue_log && mt32_seed_set)
         fprintf(audio_queue_log, "# mt32_seed=%u\n", mt32_seed);
+    g_ext_data = data;
     if (g_remaster) {
+        ext_cockpit_apply();
         gpu_compose_start();
         remaster_live_warmup();
         if (g_scale >= 1) { const int ww = wide_width(); if (ww) wide_prepare(ww); }
@@ -4190,7 +4309,7 @@ int main(int argc, char **argv)
             if (g_pwx.go && g_pwx.done) g_pwx.thread = SDL_CreateThread(present_worker_main, "present-draw", NULL);
             if (g_pwx.thread && g_pwx.rotate_buffers)
                 fprintf(stderr, "[gpu-compose] alternating GPU scratch buffers\n");
-            if (g_pwx.thread && !g_pipe && g_remaster && !(getenv("F117_COPY_AHEAD") && atoi(getenv("F117_COPY_AHEAD")) == 0)) {   /* on by default (owner, 10 Dec); F117_COPY_AHEAD=0 turns it off */
+            if (g_pwx.thread && !g_pipe && g_remaster && (getenv("F117_COPY_AHEAD") ? atoi(getenv("F117_COPY_AHEAD")) != 0 : high_refresh)) {   /* 19 Dec: off at 60 Hz (no added frame), on with High-refresh (its two copies in flight build on it); F117_COPY_AHEAD=1/0 forces it */
                 const char *ca2_env = getenv("F117_COPY_AHEAD2");
                 if (ca2_env ? atoi(ca2_env) != 0 : high_refresh) {
                     int ok2 = 1;
@@ -4483,7 +4602,10 @@ int main(int argc, char **argv)
                     const int button = ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? ev.gbutton.button : ev.jbutton.button;
                     int n; const keyref_row *rows = keyref_rows(ref_page, &n);
                     const char *def = ref_cursor >= 0 && ref_cursor < n ? keyref_row_default(&rows[ref_cursor]) : NULL;
-                    if (def && button >= 0 && button <= 31) { padkeys_set(button, SDL_GetScancodeFromName(def)); padkeys_save(settings_path); }
+                    if (def && button >= 0 && button <= 31 && !strncmp(def, "Shift+", 6)) {   /* a key with Shift: as a gamepad control (joy-keys) */
+                        jm_source src; memset(&src, 0, sizeof src); src.kind = JM_PAD_BUTTON; src.index = button; src.ordinal = 1;
+                        if (joymap_set_key(&g_jm, &src, def)) joy_save_lists(settings_path);
+                    } else if (def && button >= 0 && button <= 31) { padkeys_set(button, SDL_GetScancodeFromName(def)); padkeys_save(settings_path); }
                     ref_wait = 0;
                 }
                 break;
@@ -4624,6 +4746,7 @@ int main(int argc, char **argv)
                         }
                         settings_mark_saved(&g_set, "presentation", g_remaster ? "remastered" : g_replay == 2 ? "enhanced" : "original");
                         settings_mark_saved(&g_set,"fixes",fix_choice);
+                        if (g_era_pc) settings_mark_saved(&g_set, "era-pc", g_era_pc);
                         if (g_replay == 2 || g_remaster) {
                             snprintf(b, sizeof b, "%d", g_scale);
                             settings_mark_saved(&g_set, "present-scale", g_scale > 0 && !g_fit_scale ? b : "auto");   /* auto running at 9 is still auto */
@@ -4631,7 +4754,7 @@ int main(int argc, char **argv)
                         if (g_setup_sound) settings_mark_saved(&g_set, "sound", g_setup_sound == '1' ? "speaker" : g_setup_sound == '2' ? "adlib" : "roland");
                         g_set.preserve_sound=g_setup_sound!=0;
                         settings_mark_saved(&g_set,"speaker",speaker_model ? "pwm" : "realsound");
-                        settings_mark_saved(&g_set,"adlib-speech",speech_dac ? "dac" : "opl");
+                        settings_mark_saved(&g_set,"adlib-speech",speech_dac == 2 ? "dac-levels" : speech_dac ? "dac" : "opl");
                         settings_mark_saved(&g_set,"opl",opl_backend==AUDIO_OPL_NUKED ? "nuked" : "dbopl");
                         settings_mark_saved(&g_set,"music-source",g_source[SP_MUSIC]==SP_NONE ? "default" : g_source[SP_MUSIC]==SP_MAC ? "mac" : "dos");
                         settings_mark_saved(&g_set,"sound-source",g_source[SP_SOUND]==SP_NONE ? "default" : g_source[SP_SOUND]==SP_MAC ? "mac" : "dos");
@@ -4697,6 +4820,8 @@ int main(int argc, char **argv)
                         settings_mark_saved(&g_set, "dot-distance", g_dot_choice);
                         settings_mark_saved(&g_set, "pick-order", g_pick_choice);
                         settings_mark_saved(&g_set, "remaster-view", g_view_choice);
+                        settings_mark_saved(&g_set, "extended-cockpit", g_ext_cockpit ? "yes" : "no");
+                        settings_set_live(&g_set, "extended-cockpit", g_ext_cockpit);
                         settings_mark_saved(&g_set, "cockpit-overlay", g_cockpit_overlay ? "yes" : "no");
                         settings_mark_saved(&g_set, "model-detail", g_detail_choice);
                         settings_mark_saved(&g_set, "far-light-size", g_far_light_choice);
@@ -4727,7 +4852,7 @@ int main(int argc, char **argv)
                         const char *def = keyref_row_default(row);
                         if (ref_wait) {                             /* waiting for the key to give this row */
                             if (sc == SDL_SCANCODE_ESCAPE || sc == SDL_SCANCODE_GRAVE) ref_wait = 0;
-                            else if (def && (pc_scancode(sc) || sc == SDL_SCANCODE_PAUSE) && !ev.key.repeat) {
+                            else if (def && strncmp(def, "Shift+", 6) && (pc_scancode(sc) || sc == SDL_SCANCODE_PAUSE) && !ev.key.repeat) {   /* a Shift row takes controls only */
                                 const SDL_Scancode game = SDL_GetScancodeFromName(def);
                                 char *before = remap_export();
                                 if (before && remap_assign(sc, game) && save_remaps(settings_path)) snprintf(g_set.note, sizeof g_set.note, "Key binding saved");
@@ -4742,10 +4867,12 @@ int main(int argc, char **argv)
                         else if ((sc == SDL_SCANCODE_RETURN || sc == SDL_SCANCODE_KP_ENTER) && def) ref_wait = 1;
                         else if (sc == SDL_SCANCODE_BACKSPACE && def) {          /* this row's default key again */
                             const SDL_Scancode game = SDL_GetScancodeFromName(def);
-                            char *before = remap_export();
-                            if (before && remap_assign(game, game) && save_remaps(settings_path)) snprintf(g_set.note, sizeof g_set.note, "Key binding saved");
-                            else { if (before) { remap_clear(); remap_add(before); } snprintf(g_set.note, sizeof g_set.note, "Could not save key binding"); }
-                            free(before);
+                            if (game != SDL_SCANCODE_UNKNOWN) {
+                                char *before = remap_export();
+                                if (before && remap_assign(game, game) && save_remaps(settings_path)) snprintf(g_set.note, sizeof g_set.note, "Key binding saved");
+                                else { if (before) { remap_clear(); remap_add(before); } snprintf(g_set.note, sizeof g_set.note, "Could not save key binding"); }
+                                free(before);
+                            }
                             const SDL_Scancode pad_key = game;                      /* and no controller button sends it */
                             int kept = 0;
                             for (int j = 0; j < g_npadkeys; j++) if (g_padkeys[j].key != pad_key) g_padkeys[kept++] = g_padkeys[j];
@@ -4806,6 +4933,7 @@ int main(int argc, char **argv)
                             for (int i = 0; i < n; i++) {
                                 if (!strcmp(d[i].key, "pick-order")) { rerun_set_pick_order(!strcmp(settings_value(&g_set, i), "fast")); g_pick_choice = d[i].choices[g_set.value[i]]; }
                                 if (!strcmp(d[i].key, "remaster-view")) g_view_choice = d[i].choices[g_set.value[i]];
+                                if (!strcmp(d[i].key, "extended-cockpit")) { g_ext_cockpit = !strcmp(settings_value(&g_set, i), "yes"); ext_cockpit_apply(); }
                                 if (!strcmp(d[i].key, "cockpit-overlay")) g_cockpit_overlay = !strcmp(settings_value(&g_set, i), "yes");
                                 if (!strcmp(d[i].key, "model-detail")) { g_detail_choice = d[i].choices[g_set.value[i]]; remaster_scene_set_full_detail(!strcmp(g_detail_choice, "full")); }
                                 if (!strcmp(d[i].key, "far-light-size")) { g_far_light_choice = d[i].choices[g_set.value[i]]; remaster_live_set_far_light_size(!strcmp(g_far_light_choice, "perspective")); }
@@ -4991,10 +5119,10 @@ int main(int argc, char **argv)
                     const int now = present && jm_pressed(&g_jm.keys[j].src, raw, g_jkheld[j]);
                     if (now != g_jkheld[j]) {
                         g_jkheld[j] = now;
-                        const SDL_Scancode sc = SDL_GetScancodeFromName(g_jm.keys[j].key);
-                        if (!paused && sc != SDL_SCANCODE_UNKNOWN) key_event(sc, now);
+                        if (!paused) joy_key(g_jm.keys[j].key, now, now_ns);
                     }
                 }
+                if (g_f1_up_ns && now_ns >= g_f1_up_ns) { key_event(SDL_SCANCODE_F1, 0); g_f1_up_ns = 0; }
             }
             const int port_on = g_jm.joystick != 0 && (g_setup_sound ? g_stick_yes : g_ndev > 0);
             if (feed && port_on && H.m.cpu.icount > g_calib_until) {
@@ -5313,6 +5441,21 @@ int main(int argc, char **argv)
         memcpy(g_bt_pass0, g_bt, sizeof g_bt);
         if (!H.have_frame) present_capture(&H.m, &H.frame);
         hud_overlay_note_palette(H.frame.dac);      /* R104: the map outline's nearest colour */
+        /* R113 dusk fade: the live palette, before anything this pass composes with it; Enhanced and Remastered, in flight */
+        {   palette_fade_in fi = { H.m.dac, NULL, NULL, 0, g_replay == 2 && g_vgame_ds && !H.frame.text, 0, 0 };
+            if (fi.in_flight) {
+                const uint32_t ds = (uint32_t)g_vgame_ds << 4;
+                const uint8_t *mem = H.m.mem;
+                const unsigned w = (unsigned)(vgame_peek8(0x368A) | vgame_peek8(0x368B) << 8);
+                fi.work = mem + ds + 0x104A;                                /* the working palette, stepped by VGAME 4E5F */
+                fi.target = mem + ds + (w ? 0x1C4A : 0x164A);               /* its target ([368A] picks the second) */
+                fi.seconds = (unsigned)(vgame_peek8(0x9912) | vgame_peek8(0x9913) << 8);
+                fi.cycling = !(vgame_peek8(0x43DC) | vgame_peek8(0x43DD));
+                fi.cockpit = (vgame_peek8(0x368C) | vgame_peek8(0x368D)) != 0;
+                if (ds + 0x1C4A + 768 > 0x100000u) fi.in_flight = 0;
+            }
+            palette_fade_update(&fi);
+        }
         int got = 0;
         double t_shown = 0;
         uint64_t older = 0, newer = 0;
@@ -6136,12 +6279,35 @@ int main(int argc, char **argv)
                 for (int i = 0; i < n && i < 24; i++) {
                     const char *def = keyref_row_default(&rows[i]);
                     if (!def) continue;
-                    const SDL_Scancode game = SDL_GetScancodeFromName(def), from = remap_source(game);
-                    char pads[24] = "";
-                    for (int j = 0, u = 0; j < g_npadkeys; j++) if (g_padkeys[j].key == game && u < 20) u += snprintf(pads + u, sizeof pads - (size_t)u, " + pad %d", g_padkeys[j].button);
-                    if (from == game && !pads[0]) continue;
-                    snprintf(names[i], sizeof names[i], "%s%s", from == SDL_SCANCODE_UNKNOWN ? "(no key)" : SDL_GetScancodeName(from), pads);
-                    bound[i] = names[i]; changed[i] = 1;
+                    const int shifted = !strncmp(def, "Shift+", 6);
+                    const SDL_Scancode game = shifted ? SDL_SCANCODE_UNKNOWN : SDL_GetScancodeFromName(def), from = shifted ? game : remap_source(game);
+                    char pads[96] = "";
+                    int u = 0, controls = 0, defaults = 1;
+                    for (int j = 0; j < g_npadkeys; j++) if (!shifted && g_padkeys[j].key == game && u < 80) { u += snprintf(pads + u, sizeof pads - (size_t)u, " + pad %d", g_padkeys[j].button); defaults = 0; }
+                    for (int j = 0; j < g_jm.nkeys; j++) {               /* the controls bound to it (joy-keys), several allowed */
+                        if (strcmp(g_jm.keys[j].key, def) || u >= 80) continue;
+                        char d[64]; jm_source_describe(&g_jm.keys[j].src, d, sizeof d);
+                        u += snprintf(pads + u, sizeof pads - (size_t)u, " + %s", d);
+                        controls++;
+                    }
+                    if (controls) {                                     /* only the default gamepad bindings: not shown as changed */
+                        joymap_config dflt; joymap_defaults(&dflt);
+                        int nd = 0;
+                        for (int k = 0; k < dflt.nkeys; k++) if (!strcmp(dflt.keys[k].key, def)) nd++;
+                        for (int j = 0; j < g_jm.nkeys && defaults; j++) {
+                            if (strcmp(g_jm.keys[j].key, def)) continue;
+                            int k = 0;
+                            while (k < dflt.nkeys && !(jm_source_equal(&dflt.keys[k].src, &g_jm.keys[j].src) && !strcmp(dflt.keys[k].key, def))) k++;
+                            if (k == dflt.nkeys) defaults = 0;
+                        }
+                        if (controls != nd) defaults = 0;
+                    } else {
+                        joymap_config dflt; joymap_defaults(&dflt);
+                        for (int k = 0; k < dflt.nkeys; k++) if (!strcmp(dflt.keys[k].key, def)) defaults = 0;   /* a default removed */
+                    }
+                    if (from == game && !pads[0] && defaults) continue;
+                    snprintf(names[i], sizeof names[i], "%s%s", shifted ? rows[i].keys : from == SDL_SCANCODE_UNKNOWN ? "(no key)" : SDL_GetScancodeName(from), pads);
+                    bound[i] = names[i]; changed[i] = !(from == game && defaults);
                 }
                 keyref_render_bind(ref_page, menu_pixels, 640, 400, ref_cursor, ref_wait, bound, changed);
             }

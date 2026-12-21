@@ -44,6 +44,7 @@ typedef struct {
     uint8_t source;                         /* 0 the game's own drawing, 1 the native walk, 2 placed through the game, 3 placed through the game and deferred (rerun.c) */
     uint8_t terrain;                        /* placed by the terrain walk, so its world geometry is stationary */
     uint8_t projectile;                     /* the game's projectile slot plus one, or zero */
+    uint8_t alpha;                          /* a stipple fill's opacity in 255ths (R113 true blend); 0: the original's half, exactly as before */
 } remaster_prim;
 
 /* R106. FE6F cuts water into the land ramp. Extending that cut beyond
@@ -89,6 +90,8 @@ unsigned remaster_scene_parts(const remaster_scene *s);   /* the decoded model's
  * a depth that many bits smaller in that scale's units, and the game would pick its level of detail by the depth in its own ring's units. Set before the call,
  * for that call only (it returns to 0). */
 void remaster_scene_lod_shift(unsigned bits);
+/* The player's gear (setting 6, [C09E] - 1) and bay doors (setting 8, [9908]) as continuous stages for the render copy's in-between picture; -1: the game's own. */
+void remaster_scene_set_morph(double gear, double bay);
 void remaster_scene_set_full_detail(int on);     /* Model detail: 1 Full (default, every model at its finest version), 0 Original (by distance) */
 int remaster_scene_add(remaster_scene *s, const uint8_t *mem, size_t mem_size, uint16_t ds, uint16_t bank_segment,
                        uint16_t model, const int16_t position[3], remaster_frame *f);

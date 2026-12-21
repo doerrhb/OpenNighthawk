@@ -98,6 +98,7 @@ typedef struct {
     uint8_t  darken_game;   /* the darken the game's own placement sets (by the drawn level's depth, before R47): objects of several parts, which the game always placed, keep it */
     int      level, shrink;
     uint32_t eye[3];
+    double   eye_frac[3];   /* R108: the eye's part of a unit the copy's nudge rounded away (rerun_eye_frac) */
     int32_t  world[3];   /* the object's own world position (far_inst x, y, z), for the exact-placement check (F117_FAR_EXACT_LOG, R62) */
 } rerun_native;
 
@@ -118,7 +119,7 @@ typedef struct {
     void (*overlay_dot)(void *user, double x, double y, unsigned colour_word);
     /* The same for a w x h block of the game's pixels at (x, y) (a run of a scaled sprite the game drew clipped at the 4:3 window's edge or dropped); clip_rows non-zero keeps
      * only the rows inside the game's 3D clip window, as the sprite blitter's own clip does. */
-    void (*overlay_rect)(void *user, double x, double y, double w, double h, unsigned colour_word, int clip_rows, int layer);
+    void (*overlay_rect)(void *user, double x, double y, double w, double h, unsigned colour_word, int clip_rows, int layer);   /* colour_word bits 16..23: an opacity (R113), 0 solid */
     /* A one-game-pixel-wide line from (x0, y0) to (x1, y1) in the game's pixels (a gun tracer the game skipped because an end is off its screen). */
     void (*overlay_line)(void *user, double x0, double y0, double x1, double y1, unsigned colour_word);
     /* The overlays' layers, in the order the original draws the flat things (later on top): 3 far dots (moving-objects pass, 983E), 2 smoke puffs (deferred, drawn by the compose walk D87C
@@ -145,6 +146,7 @@ void rerun_flush_overlays(const machine_t *m);   /* m: the machine whose frame i
 void rerun_prof_mark(int label);
 /* The scale difference, in bits (2 per ring), between the unit the object being placed is drawn in and its own ring's: the renderer shrinks its model by that much. */
 int rerun_scale_shift(void);
+void rerun_eye_frac(double frac[3]);   /* R108: this copy's eye, exact less written: x, the walk's north, height (zero when not moved) */
 int rerun_air_swap(void);       /* F117_AIR_SWAP: an aircraft the loop draws as a model is a dot until its model is big enough to see (R102); 0 off */
 int rerun_air_hold_take(int *id, int *unit);  /* the aircraft model just chosen by the loop: its depth (z', the units of the game's [DEBE] << 3); *id its held dot (0 none), *unit its unit. Clears them */
 void rerun_air_hold_cancel(int id);   /* the model is big enough: its held dot is not drawn */
