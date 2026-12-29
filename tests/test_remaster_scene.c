@@ -54,8 +54,46 @@ static void fixture(int shared, int ordered)
     put(ds, 0x7C72, (uint16_t)-2, 2); put(ds, 0x7CA2, 16384, 2);
 }
 
+static int check_ground_height(void)
+{
+    /* R122: use one horizontal triangle for both placements. The walker still
+     * holds the level-1 eye height while native picks supply their own origin. */
+    fixture(0, 0);
+    put(ds, 0x49B0, 20024, 2);
+    for (unsigned i = 0; i < 3; i++) put(ds, 0x7B28 + 8 * i, 32767, 2);
+    put(bank, 0x100, 32769, 2);
+    unsigned at = 0x200;
+    w(&at, 65535); w(&at, 1); w(&at, 3); w(&at, 0);
+    for (int i = 0; i < 3; i++) {
+        w(&at, i == 1 ? 32 : 0); w(&at, 0); w(&at, i == 2 ? 32 : 0);
+    }
+    w(&at, 3);
+    for (unsigned i = 0; i < 3; i++) { b(&at, i); b(&at, (i + 1) % 3); }
+    b(&at, 3); b(&at, 0); b(&at, 1); b(&at, 2); b(&at, 2); b(&at, 255);
+
+    remaster_scene *s = remaster_scene_new();
+    remaster_frame f = { 0 };
+    CHECK(s);
+    static const struct { int16_t eye, offset; int ground; } cases[] = {
+        { 20024, -20024, 1 }, { 5006, -5006, 1 }, { 1252, -1252, 1 }, { 313, -313, 1 },
+        { 313, -185, 0 }, { 2, 126, 0 }, { 1252, -228, 0 }, { 1252, -1251, 0 }
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        const int16_t pos[3] = { 0, cases[i].offset, 12 };
+        remaster_frame_clear(&f);
+        CHECK(remaster_scene_add_at(s, ds, bank, 0, pos, cases[i].eye, &f) == 1);
+        CHECK(f.n == 1 && f.prim[0].kind == SCENE_POLYGON);
+        CHECK(f.prim[0].flat == cases[i].ground);
+        CHECK(!!(f.prim[0].owner & 0x800u) == cases[i].ground);
+    }
+    remaster_frame_free(&f);
+    remaster_scene_free(s);
+    return 0;
+}
+
 int main(void)
 {
+    CHECK(check_ground_height() == 0);
     /* R106 leaves the game's masks intact, including coarse sea.
      * Extra native and deferred copies must use the same rule. */
     remaster_prim coast = {0};
@@ -91,7 +129,7 @@ int main(void)
     /* the glue gives the same: the fixture's three material commands (a polygon, lines, dots). The fixture's "polygon"
      * is one edge, two vertices: a face needs three (the edge set's vertices, in any order), so it gives no primitive;
      * the lines command gives one segment per edge. */
-    const int n = remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 0, position, &f);
+    const int n = remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 0, position, 0, &f);
     CHECK(n == 2 && f.n == 2);
     CHECK(f.prim[0].kind == SCENE_LINES && f.prim[1].kind == SCENE_DOTS);
     CHECK(f.prim[0].mesh_item != f.prim[1].mesh_item);
@@ -103,14 +141,14 @@ int main(void)
     CHECK(f.prim[0].model == 0 && f.prim[0].colour_word == pose.palette[f.prim[0].colour_index]);
     /* asking again is served from the cache and gives the same */
     remaster_frame_clear(&f);
-    CHECK(remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 0, position, &f) == 2 && f.n == 2);
+    CHECK(remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 0, position, 0, &f) == 2 && f.n == 2);
     /* a frame collects several requests */
-    CHECK(remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 0, position, &f) == 2 && f.n == 4);
+    CHECK(remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 0, position, 0, &f) == 2 && f.n == 4);
     CHECK(f.prim[0].mesh_item == line_item && f.prim[2].mesh_item == line_item);
     CHECK(f.prim[1].mesh_item == dot_item && f.prim[3].mesh_item == dot_item);
     /* what cannot be read is refused, not guessed at */
-    CHECK(remaster_scene_add(s, mem, sizeof mem, 0xF800, 0x2000, 0, position, &f) == -1);       /* a data segment past the memory */
-    CHECK(remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 9, position, &f) == -1);       /* a model the bank does not have */
+    CHECK(remaster_scene_add(s, mem, sizeof mem, 0xF800, 0x2000, 0, position, 0, &f) == -1);       /* a data segment past the memory */
+    CHECK(remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 9, position, 0, &f) == -1);       /* a model the bank does not have */
     CHECK(f.n == 4);
     /* A malformed runtime-only conditional path must not turn emitted commands into success. */
     remaster_scene_free(s);
@@ -120,7 +158,7 @@ int main(void)
     bank[0x50B] = 0x81;                                   /* linear validation treats this as a nested conditional */
     bank[0x50D] = 1; bank[0x50E] = 0; bank[0x50F] = 255; bank[0x510] = 255;
     memcpy(mem + 0x20000, bank, sizeof bank);
-    const int malformed_result = remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 0, position, &f);
+    const int malformed_result = remaster_scene_add(s, mem, sizeof mem, 0x4000, 0x2000, 0, position, 0, &f);
     CHECK(malformed_result == -1);
     CHECK(f.n == 4);                                        /* preserve the already collected requests */
     scene_mesh_free(m);

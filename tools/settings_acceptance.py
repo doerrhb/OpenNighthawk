@@ -18,7 +18,7 @@ DEFAULTS = dict(presentation="original", fixes="recommended", scale="3", fullscr
 DEFAULTS.update({"crt-mask":"no", "crt-glow":"no", "music-source":"default", "sound-source":"default",
     "adlib-effects":"yes", "sim-hz":"15", "no-aspect":"no", "present-scale":"auto",
     "present-line-width":"auto", "present-age":"interp", "draw-distance":"original", "dot-distance":"near", "pick-order":"exact", "remaster-view":"wide", "extended-cockpit":"yes", "model-detail":"full", "far-light-size":"perspective", "map-marker-size":"100", "map-marker-angle":"40", "pad-deadzone":"0", "pad-fire1":"0",
-    "pad-fire2":"1", "pad-invert-x":"no", "pad-invert-y":"no", "era-pc":"486DX-33"})
+    "pad-fire2":"1", "pad-invert-x":"no", "pad-invert-y":"no", "era-pc":"486DX-33", "terrain-masking":"realistic"})
 
 
 def require(ok, message):
@@ -82,8 +82,8 @@ def run(app, data, session, out, timeout=45):
     base="presentation = original\nsound = ask\nroland = off\n"
     changed=base+f"data = {data}\nmt32-roms = kept-rom-folder\nips = 9000000\ncrt = yes\nfixes = custom\nfix = D4\nremap = Q:W\npad-keys = 2:G\npad-invert-x = yes\n"
     # Root rows, top to bottom (src/host/settings.c settings_menu_rows).
-    ROW=dict(display=0,filters=1,world=2,text=3,audio=4,controls=5,advanced=6,save=7,close=8,fixes=9,era_pc=10,choose_fixes=11,
-             folders=12,watch_last=13,watch=14,reset=15,quit=16)
+    ROW=dict(display=0,filters=1,world=2,text=3,audio=4,controls=5,advanced=6,manual=7,save=8,close=9,fixes=10,terrain=11,era_pc=12,choose_fixes=13,
+             folders=14,watch_last=15,watch=16,reset=17,quit=18)
     down=lambda row:["Down"]*ROW[row]
     cases=[
         ("audio",base,["Open"]+down("audio")+["Return","Escape","Escape"],"audio",None,[]),
@@ -128,7 +128,10 @@ def run(app, data, session, out, timeout=45):
             require(values.get("data")==str(data) and values.get("mt32-roms")=="kept-rom-folder","reset removed resource folders")
             require("--fix none" not in log,"reset restart retained a conflicting fixes override")
             defaults=dict(re.findall(r"\[settings-default-fix\] (\w+)=(\d)",log))
-            require(len(defaults)>30 and {key for key,value in defaults.items() if value=="0"}=={"QUIZ"} and defaults.get("SEA")=="1"
+            listed=subprocess.run([str(app),"--no-config","--list-fixes"],env=env,capture_output=True,text=True,timeout=timeout).stdout
+            known=set(re.findall(r"^(\w+)\s+(?:on|off)\s",listed,re.M))-{"TERRAIN"}      # a setting with a row of its own
+            require(len(known)>30 and set(defaults)==known,f"the fix picker lacks {sorted(known-set(defaults))}")
+            require({key for key,value in defaults.items() if value=="0"}=={"QUIZ"} and defaults.get("SEA")=="1"
                     and set(defaults.values())=={"0","1"},"reset fix-picker defaults disagree with normal-play policy")
         elif name=="cancel-reset":require(config.read_text()==text,"cancelled reset changed the file")
         elif name=="keys-remap":require(values.get("remap")=="Q:=,=:Q","Keys tab did not save the swapped binding")

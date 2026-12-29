@@ -870,6 +870,7 @@ static int vgame_pen(machine_t *m)
 static int vgame_weapon_effectiveness(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x8A68, 0x8A90)) return 0;
     if (!room(c, 17)) return 0;
     const uint16_t weapon = arg(c, 0), object = arg(c, 1), ds = c->seg[S_DS];
     cpu_push16(c, c->r[R_BP]);
@@ -4836,6 +4837,7 @@ static int end_rand(machine_t *m)
 static int vgame_release_count(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x462F, 0x4738)) return 0;
     if (!room(c, 11)) return 0;
     x86_enter(c, 6, 0);
     const uint16_t bp = c->r[R_BP];
@@ -5975,6 +5977,7 @@ static int start_target_for_type(machine_t *m)
 static int start_pick_weapon(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x5283, 0x5356)) return 0;
 #define NEED(n, at) do { if (!room(c, (n))) { c->ip = (at); return 1; } } while (0)
     if (!room(c, 11)) return 0;
     frame_open(c, 0x16);
@@ -6485,8 +6488,18 @@ static int axis_normalise(machine_t *m, const axis_variant *v)
 }
 static const axis_variant START_AXIS = { 0x69AA, 0x6992, 0x6982, 0x698A, 0x699A, 0x69A2, 0x69B2, 0x84E4, 0x8507, 0 };
 static const axis_variant END_AXIS = { 0x23EC, 0x23D4, 0x23C4, 0x23CC, 0x23DC, 0x23E4, 0x23F4, 0x4450, 0x447B, 1 };
-static int start_axis_normalise(machine_t *m) { return axis_normalise(m, &START_AXIS); }
-static int end_axis_normalise(machine_t *m) { return axis_normalise(m, &END_AXIS); }
+static int start_axis_normalise(machine_t *m)
+{
+    cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x84B2, 0x851A)) return 0;
+    return axis_normalise(m, &START_AXIS);
+}
+static int end_axis_normalise(machine_t *m)
+{
+    cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x441E, 0x448E)) return 0;
+    return axis_normalise(m, &END_AXIS);
+}
 
 /* END 0x00EF3, time_string(t, buffer): the debriefing's clock text, t in
  * 2-second units as in START's, first moved on by (([71F0] + [7202]) & 0Fh)
@@ -6728,6 +6741,7 @@ out:
 static int end_awards(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x2477, 0x26A9)) return 0;
     if (!room(c, 110)) return 0;                                  /* the longest path */
     unsigned n = 0;
 #define LES(reg, at) do { c->r[reg] = ds_get(c, (at)); c->seg[S_ES] = ds_get(c, (uint16_t)((at) + 2)); n++; } while (0)
@@ -9540,6 +9554,7 @@ found:                                                            /* 0x0F9CA */
 static int vgame_effect_timers(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x4739, 0x4777)) return 0;
     if (!room(c, 40)) return 0;                     /* the longest path to the call */
     const uint16_t ss = c->seg[S_SS];
     x86_enter(c, 2, 0);
@@ -15848,6 +15863,7 @@ static int vgame_detail_table(machine_t *m)
 static int vgame_seeker(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x7244, 0x72D8)) return 0;
     if (!room(c, 13)) return 0;
     const uint16_t ds = c->seg[S_DS];
     x86_enter(c, 8, 0);
@@ -16650,6 +16666,7 @@ static int vgame_detect_evaluate(machine_t *m)
 static int vgame_scene_hit_lookup(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xB851, 0xB905)) return 0;
     if (!room(c, 11)) return 0;
     x86_enter(c, 2, 0);
     c->r[R_AX] = FRAME(6);
@@ -17089,8 +17106,18 @@ static int clock_text(machine_t *m, uint16_t start, uint16_t sep, int seconds)
     near_ret(c);
     return 1;
 }
-static int vgame_nav_time(machine_t *m) { return clock_text(m, 0x4139, 0x413A, 0); }
-static int vgame_panel_deadline(machine_t *m) { return clock_text(m, 0x413C, 0x413D, 1); }
+static int vgame_nav_time(machine_t *m)
+{
+    cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x92CE, 0x9335)) return 0;
+    return clock_text(m, 0x4139, 0x413A, 0);
+}
+static int vgame_panel_deadline(machine_t *m)
+{
+    cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x9336, 0x93B2)) return 0;
+    return clock_text(m, 0x413C, 0x413D, 1);
+}
 
 /* VGAME 0x01007: probe the nearest collision-capable obstacle in a terrain
  * cell. Inputs are three 32-bit coordinates; level four scales them to the
@@ -17631,6 +17658,7 @@ announce:
 static int vgame_target_damage(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x73C9, 0x7594)) return 0;
     if (!room(c, 6)) return 0;
     x86_enter(c, 0x0C, 0);
     cpu_push16(c, c->r[R_DI]);
@@ -19095,8 +19123,18 @@ next_start:                                                       /* 0x03891: th
 #undef S
 }
 
-static int start_draw_wrapped(machine_t *m) { return st2_draw_wrapped(m, 0x3776, 0x9612, 0x373C, 0x36C4, 0); }
-static int end_draw_wrapped(machine_t *m) { return st2_draw_wrapped(m, 0x1A75, 0x5290, 0x1A3B, 0x19C3, 1); }
+static int start_draw_wrapped(machine_t *m)
+{
+    const cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x3777, 0x38AB)) return 0;
+    return st2_draw_wrapped(m, 0x3776, 0x9612, 0x373C, 0x36C4, 0);
+}
+static int end_draw_wrapped(machine_t *m)
+{
+    const cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x1A76, 0x1BAA)) return 0;
+    return st2_draw_wrapped(m, 0x1A75, 0x5290, 0x1A3B, 0x19C3, 1);
+}
 
 /* START 0x08378 and END 0x042E4, set_dac(): load CX colours into the VGA DAC from the
  * RGB triples at ES:DX, starting at index BL, each with interrupts off (CLI, the index
@@ -23635,6 +23673,7 @@ test:                                                             /* 08759 */
 static int vgame_panel_ils(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x971B, 0x983D)) return 0;
     if (!room(c, 22)) return 0;
     x86_enter(c, 8, 0);
     cpu_push16(c, c->r[R_DI]);
@@ -23905,6 +23944,7 @@ quit:
 static int vgame_frame_projectiles(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x4778, 0x48B8)) return 0;
     if (!room(c, 8)) return 0;
     x86_enter(c, 10, 0);
     cpu_push16(c, c->r[R_SI]);
@@ -24166,6 +24206,7 @@ quit:
 static int vgame_panel_marker_label(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xB4F6, 0xB577)) return 0;
     if (!room(c, 28)) return 0;
     cpu_push16(c, c->r[R_BP]);
     c->r[R_BP] = c->r[R_SP];
@@ -29871,6 +29912,7 @@ out_ret:
 static int vgame_map_walk(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x11FF, 0x1360)) return 0;
     if (!room(c, 10)) return 0;
     x86_enter(c, 0x14, 0);
     set_r8(c, R_CL, VG3_FRAME(8) & 0xFF);
@@ -31663,8 +31705,8 @@ static int p2fv_calibrate_frame(machine_t *m)
 
 /* VGAME 1039:0000, palette_build, far: the palette for the view. Unless
  * [0D47] is 2, six 48-byte colour bands are copied into place (1F4A..203A
- * to 179A..1E2A); then the 768-byte base palette for the time of day
- * ([43DC]) and the cockpit's presence ([368A]) - 1C4A, 194A or 164A - goes
+ * to 179A..1E2A); then the 768-byte base palette selected by the Alt-N override
+ * ([43DC]) and day/night selection ([368A]) - 1C4A, 194A or 164A - goes
  * to 104A and to the DAC (14C2:0000, 256 colours from 0), and with the
  * cockpit shown ([368C]) its own colours (1039:009D). ES = DS; SI and DI
  * kept. Each copy checks the room before its REP. */
@@ -32084,6 +32126,7 @@ static int vgame_planar_line(machine_t *m)
 static int vgame_panel_seeker_lamp(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xB436, 0xB4F5)) return 0;
     if (!room(c, 28)) return 0;
     cpu_push16(c, c->r[R_BP]);
     c->r[R_BP] = c->r[R_SP];
@@ -33780,6 +33823,7 @@ static int vgame_panel_frame(machine_t *m)
 {
     cpu_t *c = &m->cpu;
     if (g_f117_observer) observe_panel_pass(m);                 /* the panel items' state (the original path has no hook) */
+    if (fix_inside(c, 0x79BF, 0x81E8)) return 0;
     if (!room(c, 4)) return 0;
     x86_enter(c, 0x20, 0); x86_push_reg(c, R_DI); x86_push_reg(c, R_SI); c->icount += 3;
     VG3_FAR(0x79C4, 0);
@@ -34749,6 +34793,7 @@ restore_origin:
 static int vgame_moving_objects(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x983F, 0x9EFA)) return 0;
     if (!room(c, 4 + 1)) return 0;
     x86_enter(c, 0x36, 0); x86_push_reg(c, R_SI);
     alu_sub(c, ds_get(c, 0xC0A6), 0x8B, 1, 0); c->icount += 4;
@@ -35100,6 +35145,7 @@ moving_return:
 static int vgame_camera_image(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xBCF0, 0xC435)) return 0;
     if (!room(c, 6)) return 0;
     x86_enter(c, 0x42, 0); x86_push_reg(c, R_DI); x86_push_reg(c, R_SI);
     ds_put(c, 0x9D38, 1); cpu_push16(c, VG3_FRAME(4)); c->icount += 5;
@@ -36761,6 +36807,7 @@ frame_return:
 static int vgame_ground_defences(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x5047, 0x528D)) return 0;
     uint16_t bx;
     if (!room(c, 4 + 1)) return 0;
     x86_enter(c, 0x0E, 0); x86_push_reg(c, R_SI);
@@ -36950,6 +36997,7 @@ countdown:
 static int vgame_air_traffic(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x5853, 0x63F2)) return 0;
     if (!room(c, 5)) return 0;
     x86_enter(c, 0x42, 0); x86_push_reg(c, R_DI); x86_push_reg(c, R_SI);
     alu_logic(c, ds_get8(c, 0x3D8E) & 1, 0); c->icount += 5;
@@ -39041,6 +39089,7 @@ compose_return:
 static int start_mission_generate(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x423A, 0x512E)) return 0;
     int started=0;
     enum {
         MG_SETTINGS=0xCACA, MG_QUALITY=0xCABE, MG_TARGETS=0xCBDE,
@@ -42104,6 +42153,7 @@ done:
 static int end_debrief_narrative(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x2BED, 0x3021)) return 0;
     enum { OBJECTIVES=-0x182, GROUND=-0x180, SCORE=-0x17E, AIR=-0x17C,
            TEMP=-0x17A, UNAUTHORISED=-0x118, PARAGRAPH=-0x116, TEXT=-0x16 };
 #define DN_ADDR(o_) ((uint16_t)(c->r[R_BP]+(o_)))
@@ -45632,6 +45682,7 @@ leave:
 static int vgame_traffic_lock_and_fire(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x63F3, 0x66F8)) return 0;
     enum { INDEX=4, RANGE=-0x10, BEARING=-0xA, WEAPON=-0x14, STRENGTH=-0x1C, LEVEL=-0x12, SLOT=-0x16 };
 #define TB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
 #define TP(v_) cpu_push16(c,(uint16_t)(v_))
@@ -45941,6 +45992,7 @@ level_clamp:
 static int vgame_ground_site_engage(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x528E, 0x5582)) return 0;
     enum { SIZE=-0x2A, SLOT=-0x24, TYPE=-0x22, CLAMP=-0x20, DIST=-0x1E, BEARING=-0x16, BEARING_HI=-0x15 };
 #define GB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
 #define GP(v_) cpu_push16(c,(v_))
@@ -49851,6 +49903,7 @@ leave:
 static int end_wait_answer(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x2093, 0x2200)) return 0;
     enum { TIMEOUT=4, ANSWER=-2, KEY=-6, KEYHIGH=-5 };
 #define PB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
 #define PP(v_) cpu_push16(c,(uint16_t)(v_))
@@ -50132,6 +50185,7 @@ static int start_mission_take_out_sites(machine_t *m)
     if(m->run_until>c->stop_at)m->run_until=c->stop_at; \
     const int returned_=(call_);m->run_until=until_;if(!returned_)return 1; } while(0)
 #define MNEAR(at_,target_,ret_) do { SM4_NEED(1,(at_)); MRUN(guest_call_pop(m,(target_),(ret_),0)); } while(0)
+    if(fix_inside(c,0x40F1,0x4239))return 0;
     if(!room(c,14))return 0;
     MB(14,0x40F0);
     frame_open(c,0x1A);MP(R_SI);
@@ -51883,6 +51937,7 @@ room_for_it:
 static int mps_logo_play_intro(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x0073, 0x0335)) return 0;
     enum { RESULT=-0x318, HEIGHT=-0x316, WIDTH=-0x314, SCREEN_OFF=-0x312,
            SCREEN_SEG=-0x310, FRAME=-0x30E, DEADLINE_LO=-0x30C,
            DEADLINE_HI=-0x30A, PALETTE=-0x308, MUSIC_CHAR=-8,
@@ -58394,6 +58449,7 @@ show_code:
 static int vgame_keys_and_signature(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x450B, 0x45C5)) return 0;
     enum { BANK=-2 };
 #define KB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
 #define KP(v_) cpu_push16(c,(v_))
@@ -60467,6 +60523,7 @@ append:
 static int vgame_release_store(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x7664, 0x78FD)) return 0;
     enum { CLASS=-2, SLOT_I=-4, KIND=-6, SLOT=-8 };
 #define WB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
 #define WP(v_) cpu_push16(c,(uint16_t)(v_))
@@ -61927,6 +61984,7 @@ static int end_landing_fade_rates(machine_t *m)
     if(m->run_until>c->stop_at)m->run_until=c->stop_at; \
     const int returned_=(call_);m->run_until=until_;if(!returned_)return 1; } while(0)
 #define LFNEAR(at_,target_,ret_,pops_) do { SM4_NEED(1,(at_)); LFRUN(guest_call_pop(m,(target_),(ret_),(pops_))); } while(0)
+    if (fix_inside(c, 0x3730, 0x3887)) return 0;
     if (!room(c, 9)) return 0;
     /* The three pictures, into pages 2, 3 and 4. */
     LFB(9, 0x372F);
@@ -62289,7 +62347,12 @@ next:
  * [7000, 9000), [9000, 11500) or [11500, ...) (unsigned). The low word of the total is returned in
  * AX; the frame is taken down (POP SI / MOV SP,BP / POP BP) and the routine returns with RET. */
 static int end_debrief_score_resume(machine_t *m, int advance);
-static int end_debrief_score_step(machine_t *m) { return end_debrief_score_resume(m,1); }
+static int end_debrief_score_step(machine_t *m)
+{
+    const cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x34EB, 0x3681)) return 0;
+    return end_debrief_score_resume(m,1);
+}
 
 /* END 2A01: the promotion announcement after a mission. The text is built in
  * a 256-byte buffer on the stack (bp-100h) by format_n (0x521C, cdecl:
@@ -62311,6 +62374,7 @@ static int end_debrief_score_step(machine_t *m) { return end_debrief_score_resum
 static int end_promotion_announce(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x2A02, 0x2AFA)) return 0;
     enum { BUILT = -0x104, MSG = -0x102, BUF = -0x100 };
 #define PAB(n_,at_) do { SM4_NEED((n_),(at_)); c->icount += (n_); } while(0)
 #define PACMP8(a_,b_) alu_op(c,7,(a_),(b_),0)
@@ -62434,6 +62498,7 @@ static int vgame_release_place(machine_t *m)
     const int returned_=(call_);m->run_until=until_;if(!returned_)return 1; } while(0)
 #define RPNEAR(at_,target_,ret_) do { SM4_NEED(1,(at_)); RPRUN(guest_call_pop(m,(target_),(ret_),0)); } while(0)
 #define RPPOP() (c->r[R_BX] = cpu_pop16(c))
+    if (fix_inside(c, 0x4658, 0x4738)) return 0;
     if (!room(c, 2)) return 0;
     RPB(2, 0x4657);
     RPCMP(bp_get(c, INDEX), 3); if (x86_cond(c, 5)) goto search;
@@ -65883,6 +65948,7 @@ static int start_frontend_main(machine_t *m)
 #define CALL(at_,target_,ret_) do { SM4_NEED(1,(at_));const uint64_t until_=m->run_until; \
     if(m->run_until>c->stop_at)m->run_until=c->stop_at;const int returned_=guest_call_pop(m,(target_),(ret_),0); \
     m->run_until=until_;if(!returned_)return 1; } while(0)
+    if (fix_inside(c, 0x0011, 0x008D)) return 0;
     if(!room(c,1))return 0;
     CALL(0x0010,0x7312,0x0013);
     XB(3,0x0013);LES(0xCBD8);alu_op(c,7,seg_read16(c,c->seg[S_ES],BX),0,1);
@@ -66170,6 +66236,7 @@ rate:
 static int end_run_awards_pages(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x2266, 0x22EA)) return 0;
 #define AX c->r[R_AX]
 #define BX c->r[R_BX]
 #define XB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
@@ -66806,6 +66873,7 @@ static int end_debrief_log_score(machine_t *m)
     set_r8(c,R_BL,(uint8_t)x86_shift(c,5,get_r8(c,R_BL),get_r8(c,R_CL),0)); \
     set_r8(c,R_BH,(uint8_t)alu_op(c,5,get_r8(c,R_BH),get_r8(c,R_BH),0)); \
     TEST(ds_get8(c,(uint16_t)(BX+SI+0x55EA)),3,0);} while(0)
+    if (fix_inside(c, 0x3022, 0x3681)) return 0;
     if(!room(c,21))return 0;
     XB(21,0x3021);frame_open(c,0x0E);x86_push_reg(c,R_SI);
     set_r8(c,R_AL,(uint8_t)alu_op(c,5,get_r8(c,R_AL),get_r8(c,R_AL),0));
@@ -67354,6 +67422,7 @@ static int start_load_picture_for_page(machine_t *m)
 static int end_wait_ticks_with_callback(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x1709, 0x1755)) return 0;
 #define WB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
 #define WC(target_,ret_) do { const uint64_t until_=m->run_until; \
     if(m->run_until>c->stop_at)m->run_until=c->stop_at; \
@@ -67406,6 +67475,7 @@ l_done:
 static int start_wait_ticks_with_callback(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x31AE, 0x31FA)) return 0;
 #define WB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
 #define WC(target_,ret_) do { const uint64_t until_=m->run_until; \
     if(m->run_until>c->stop_at)m->run_until=c->stop_at; \
@@ -71309,6 +71379,7 @@ leave_pass:
 static int vgame_navigation_display(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x8F72, 0x9216)) return 0;
 #define NB(n_,at_) do { SM4_NEED((n_),(at_)); c->icount += (n_); } while(0)
 #define NCMP(a_,b_) alu_op(c,7,(a_),(b_),1)
 #define NRUN(call_) do { const uint64_t until_=m->run_until; \
@@ -72507,6 +72578,7 @@ store:                                                            /* 0x12FD */
 static int vgame_key_eject(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xCD05, 0xCD7E)) return 0;
     enum {
         EJECTED = 0xC09A,           /* the pilot has ejected: 0 or 1 */
         SPEED_X = 0x2DF0, SPEED_Y = 0x2DF2,   /* the two speed components */
@@ -79726,6 +79798,7 @@ octal_radix:
 static int start_quiz_draw_screen(machine_t *m)
 {
     cpu_t *c=&m->cpu;
+    if (fix_inside(c, 0x0694, 0x06A7)) return 0;
     enum { DECOY1=-0x12, DECOY2=-0x14, POSX=-0x16, POSY=-0x18, ROW=-0x1A, CELL=-0x1C, NAME=-0x1E,
            ANSWER=0xB282, ROWS=0xB270, NAMES=0x936A, LEFT=0xDC1C, MODE=0xDC24, STRING=0xDC18 };
 #define WB(n_,at_) do { SM4_NEED((n_),(at_));c->icount+=(n_); } while(0)
@@ -90302,6 +90375,7 @@ static int rsound_117_send_program_change(machine_t *m)
 static int rsound_117_flush_pending_notes(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x03D7, 0x0444)) return 0;
     enum { CHANNEL = 0x23A0, QUEUES = 0x23A2, STATUS_NOW = 0x130D, STATUS_SENT = 0x130C, WRITER = 0x0C7C };
 #define XB(n, at) do { SM4_NEED((n), (at)); c->icount += (n); } while (0)
 #define XRUN(call_) do { const uint64_t until_ = m->run_until; \
@@ -105258,6 +105332,7 @@ static int vgame_program_main(machine_t *m)
 #define XFAR(at_, ret_) do { SM4_NEED(1, (at_)); XRUN(guest_call_far(m, (at_), (ret_))); } while (0)
 #define LOAD_BLOCK() do { c->r[R_BX] = ds_get(c, SHELL_BLOCK); c->seg[S_ES] = ds_get(c, SHELL_BLOCK + 2); } while (0)
 #define BLOCK_WORD(off_) seg_read16(c, c->seg[S_ES], (uint16_t)(c->r[R_BX] + (off_)))
+    if (fix_inside(c, 0x0011, 0x00F0)) return 0;
     if (!room(c, 12)) return 0;
     /* The block's segment from the communication area; the first segment word to the binder. */
     XB(12, 0x0010);
@@ -110368,6 +110443,7 @@ static int setup_copy_14_words_to_df4(machine_t *m)
 static int vgame_ai_engage_target(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x5738, 0x5852)) return 0;
     if (!room(c, 8)) return 0;
     x86_enter(c, 8, 0);
     cpu_push16(c, c->r[R_SI]);

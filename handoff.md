@@ -1,51 +1,40 @@
 # Handoff
 
-## Current state, 21 December 2026 (read first)
+## Current state, 27 December 2026, 01:46 (read first)
 
-**Limit this file to 10,000 characters** (`py tools/progress.py --title` warns). This section is the only current one: replace it, do not
-stack another above it.
+**Limit 10,000 characters** (`py tools/progress.py --title`). Replace this section in place.
 
-Keep each [owner issue](docs/owner-issues.md) until the owner agrees to close it. **Phase 2 is complete** (P1, P2v4 100.00%;
-`docs/p2v4-failures.tsv`); a fixture-only matched byte needs a reason in `docs/reference-reviewed.tsv`.
+Keep [owner issues](docs/owner-issues.md) until the owner approves closure. **Phase 2 is complete** (`docs/p2v4-failures.tsv`); a fixture-only matched byte needs a reason in `docs/reference-reviewed.tsv`.
 
-**R121 extended cockpit (21 Dec):** side views reach a wide window's edges, option `extended-cockpit`, default on; `docs/presentation.md`; pictures `ONShots/20261221-002727-*`.
+**Released** `v2026.12.27` (`6deb9aae`: manual tab, errata, D195 to D198, launchers). 4K/60 clean, 11 flights. The next release needs a new OK. [4K/120 plan](docs/r101-120-plan.md) awaits a 120 Hz display.
 
-**Released** `v2026.12.21` (`ecfca605`): R121. `v2026.12.20-2`: R119, R120. `v2026.12.20` (`a2beb721`): 0 hitches at 4K/60 on all eight flights, twice (`hitch1219/hitch6.py`, max power).
-4K/120 never seen on a 120 Hz display; High-refresh Off ([plan](docs/r101-120-plan.md)).
+**Manual errata, R138 to R140 (second audit of all 184 pages; three fixes from it): released.** Gate `audit1226` GATE-PASS. The player's PDF is never changed.
+- [Manual errata](docs/manual-errata.md) (public, own words) and a note on 106 pages of the Manual tab (`NOTES` in `src/host/manual.c`; F1, click, R3). Change both together.
+- KEYS page: tracking camera `M` left, `<` right, `]` `[` zoom; `,` and `.` can be remapped (`keyref.c`; controller lists store them as `ScanNN`).
+- New fixes, on by default: D195 (FUEL lamp), D196 (AGM-65D, Fireye; AGM-84A and ISCB-1 are stored in VGAME but never shown), D197 (fourteen towns), D198 (pay in the five newer theatres, END `354B`; the numbers are an estimate). Live checks: `tmp/verify1226/` `live2.py`, `townlive.py`. Second audit: `tmp/audit2/` (`findings.md`, `fl_*.py`).
+- Owner, 18:47, on seven differences: only the spellings seemed worth fixing. The other six stay, all in the errata ([left alone](docs/fix-plan.md#left-alone)). ISCB-1 is the real name (owner, 22:50; sources in the errata).
+- Private lists in `D:/F117A-Scratch-Files/ONManualCheck/Manual errata - *.md` (never commit). Edit the sources in `tmp/errata/`, then `val.py` and `build.py`.
 
-**D105 now covers 21 parking spots in five theatres** (18 Dec, gate `d105b`: everything passed except host `hangar-lights-and-flags`,
-cream 70% against 75%, in a flight whose fix header has no D105; rerun alone it passed 12/12, `private/step6/d105b/host2.txt`). `docs/bugs.md#d105`, R111/R112.
-Static audit `private/audit105.c` (DS 37BC). Staging camera `private/a105/cam.c` (render copy only).
+**[Manual search](docs/settings.md#the-manual) R137.** 26 Dec: six words corrected (Iran's on p. 103, five printed misprints restored). Released. Review: `Review.md` there. Keep `private/manual-text/review/`, follow its README; older OCR scripts lose corrections.
 
-**Shelter jets centred (18 Dec, owner approved 01:42):** D105's 14 shelter spots (KU 4, ME 3, PG 7) move 2 cells east onto the
-shelter's centre line with heading 0 (nose out); `private/a105/shelter.c` finds no cut. Pictures: `ONShots/20261218-131806-shelter-jets-centred-before-after` (14; `private/a105/stage.py`, `ONLY=X` one spot).
-Nine routes off/on (`D:/F117A-Scratch-Files/shcmp`): saves identical.
-Gate `shelter` passed; verify_flights all as reviewed.
+- 4K runs: hidden rehearsal `tmp/drift/reh27.py`, fix lists in `sets.json`; then `hitch1219/hitch27.py`, `table27.py`.
+- Memory 48 GB incl. swap. Keep C: above 10 GB free. One setup build. Gate 3 CPU/4 GPU, `D:/F117A-Scratch-Files/gates/NAME/mem.txt`. Check `out.txt` for dead guards. Retry only proven exhaustion.
+- Release scripts: `D:/F117A-Scratch-Files/tmp/release1227/` (`final.sh A|B`, at most two builds at once; `quiver.py`, `bplay.py`: the [launchers](docs/setup-release-review.md), R141).
+- Owner list at `D:/F117A-Scratch-Files/F-117A fixes explained.md` (`tmp/fixdoc/mk.py`).
+- Mission robots in `tmp/diff/`: `fly.py` (whole mission), `troops.py` (SA-14), `strip.py` (secret airstrip). Robot taps: 70 ms or more.
+Next free numbers: D199, R142. `F117_POKE` takes one clock; find the data segment of the flight first (`d192.py`). Tools: `tmp/r131/`: `ring.sh NAME EL DIST CHUTE,GEAR,BAY` (the jet from all sides), `mshot.sh` (a picture from any place), `audit.py`, `sev.py`, `order.py` (the model search). `mshot.sh` replays with fixes off unless `FIXARGS` says otherwise.
+A log without a fix list means none. Before/after in replays: `--fix none` replays with the log's own fixes, `--replay-fixes cli` with all. Left alone: questions 7, 12, D171, D179, weapon ratings, Mainstay range. Fix plan: `docs/fix-plan.md`.
+Sound page: https://claude.ai/artifact/2ZSHxzfWZtAuooCU7LwH4o
+Each fix group: regenerate, build, staged checks, gate, docs, push, CI, ONTests. Traps: one hook per address; a fix inside a matched routine needs `fix_inside` (`tests/test_fix_guards.py`);
+a staged test starts at the routine's entry; Remastered repeats some game rules itself (`rerun.c`, `hud_state.c`), so check a drawing fix there too; a flight that changes is never "just drift"
+until `tmp/rep/step.py` (one frame at a time, fix on, from the unchanged flight) shows what the fix changed. Recordings in `tools/routes` carry no fixes: pass the list, and rebuild the replay library first (`tmp/rep/mon.cmd`, full path): an old one ignored SA-14 once.
+New IDs go in `tests/test_fix_defaults.py`; `docs/bugs.md` must match `fixes.c` (`tests/test_bug_list.py`). Records: `private/detection1222/`.
 
-**19 Dec:** R117, D105 kill test done. 86Box fixed (ROM folder was empty: junction). Era
-clocks retuned to a low flight: 4.15/5.4/5.8/6.55/7.85 M. D105 scored: kill logged the same; no position in the score.
+**Open for the owner:** S8 (sound balance, `ONTests/ON-mac.bat`), R94, R95, R98. HW changes need `pixcmp.py`.
 
-**D106 (18 Dec): the second shadow above parked jets is fixed** (R114, `docs/bugs.md#d106`). VGAME 983E draws flat model 4 at
-ground height under every aircraft (call BB0D from 9CA5) but draws a parked jet 16 lower, so the sheet slices it above the wings;
-edge-on from the cockpit. D106 is an override at the BB0D entry (only for return 9CA8, model 4) that returns when the drawn jet
-is below the sheet. A first hook at 9C68, mid-routine, missed the render copies: hook routine entries. Pictures:
-`ONShots/20261218-034000-d106-parked-jet-shadow-before-after` (`private/a105/stage.py`, env `ALT`, `EXTRA`, output on D:
-`a105-stage`). Nine routes off/on (`D:/F117A-Scratch-Files/d106cmp2`): saves identical; four theatres differ by drawing time.
-Gate `d106`: all passed but host `hangar-lights-and-flags` (71%, also in d105b): a measuring fault from 8bc79c06 (16:9 shots squashed
-by nearest pixel); `tools/host_acceptance.py` now measures in the shot's own pixels, rerun 12/12 (`private/step6/d106-host3.txt`).
+**Measuring traps:** shots before "replay seek done" are inline copies; test exes need every `*.dxil`; no `start /wait`; ask before visible runs; no runs during a gate.
 
-**Owner waiting on:**
-1. **R113 true blend DONE** (18 Dec, `F117_SPRITE_BLEND`, on): blast and puff pictures cross-fade in every view; `F117_FINE_CHECK` within 1.3-2.5 px (R102).
-2. **Overlaps:** all 17 kinds pictured 19 Dec; the PG bridge/pad (`13F`/`128` x96) fixed by D108 (`private/bridge/bridge.c` audits every bridge); the rest are hills and town blocks, kept.
-3. **Ships and vehicles never move** (R116, 18 Dec).
-4. **R113 dusk fade** (20 Dec, `src/present/palette_fade.c`, `F117_DUSK_FADE`, the gate pins it off; composites pin one fade): leads each step (lands on the step); owner "looks good". Bay doors and puffs approved 19 Dec.
-
-**Open reviews:** S8, R94, R95, R97, R98, R113. Hardware changes need `pixcmp.py`.
-
-**Measuring traps:** pictures before "replay seek done" are inline copies; test exes need every `*.dxil`; never `start /wait` from Git Bash; ask before any visible run; no game runs during a gate.
-
-**Baselines.** `dd47aec12ff0547b` is the required hash at 4.8 G (`guards.sh statehash`). Gate: `private/step6/gate.sh NAME` (26 min;
-latest `extcockpit2`). Adding a fix override changes generated code: regenerate (`D:/F117A-Scratch-Files/r108/regen.py`) before building.
+**Baselines.** `dd47aec12ff0547b` is the required hash at 4.8 G (`guards.sh statehash`). Gate: `private/step6/gate.sh NAME` (25 min). Adding a fix override changes generated code: regenerate (`D:/F117A-Scratch-Files/r108/regen.py`) before building.
 Run bash scripts with `C:/Program Files/Git/bin/bash.exe` (never WSL). Temp files: `D:/F117A-Scratch-Files/tmp` (owner).
 
 **Hardware drawing is the default**; `F117_HW_RASTER=0` turns it off and the guards pin it off (exact compositor).
@@ -70,10 +59,8 @@ sound setup, and take the Original's picture before blaming Remastered: `D:/F117
 ## Build and run
 
 - `.\tools\build.cmd` from PowerShell. Set `F117_HIDDEN_WINDOW=1 SDL_AUDIODRIVER=dummy` for silent hidden game and GPU checks. The GPU gate uses SDL's normal video driver. Python is `py`.
-- Write patch scripts to a file to preserve backslashes. Encode output before opening the destination for writing.
+- Write patch scripts to a file; encode output before opening the destination.
 - A worktree needs `tools\build.cmd "-DF117R_GEN_DIR=C:/Users/Tideg/f117-recomp-local/gen"`, or the lockstep tests are not registered.
-- Sound matches by code, every platform: docs/sound-code-proof.md (16 Dec). Board reviewed; 38 is Mac 200 by ear.
-- Do not compare the app with `F117R_NO_MATCHED=1` (translated code skips the sound hooks).
 - A matched routine sharing an entry with a drawing observer records before it declines (`tests/test_observe_order.py`).
 - Worktrees under `D:/f117-wt`, `rescue/*` branches and stashes are kept until the owner agrees to delete them. Never push `rescue/*`:
   some carry private overrides and the repository is public.
@@ -84,9 +71,10 @@ Scoring decisions with dates are in [docs/progress.md](docs/progress.md); this i
 
 - **Parity target is the original on its own hardware, not DOSBox**; gameplay and logic parity outrank rendering.
   Keep all original graphics; no vector replacements.
+- **Rendering glitches are fixed only where Remastered needs it** (24 Dec): Original and Enhanced keep the original's drawing, faults included. A fault in shared data or logic that shows in every look: ask first.
 - **Phase 3 features are off or inert unless asked for:** `--crt`, `--subtitles`, `--sound`, `--remap`, `pad-*`, `--watch` and the
   settings menu (Ctrl+Alt+S) change nothing in the game's logic.
-- **Normal play:** 15 Hz / 60 MIPS, all 39 normal-play fixes on. `--fix QUIZ` adds the opt-in. Parity uses `--fix none`.
+- **Normal play:** 15 Hz / 60 MIPS, all 118 normal-play fixes on. `--fix QUIZ` adds the opt-in. Parity uses `--fix none`.
 - **Keep checks intact.** Parallelise independent work. Batch 30–50 routines per gate and keep proof agents out during gates.
 - **No screen takeover, no sound:** emulators run headless, silent and hidden; ask before anything visible.
 - **Fixes to accepted bodies are re-proved and gated before they are committed as accepted.**
@@ -98,8 +86,7 @@ For matching work (writing bodies, lockstep, batches), read the end of [docs/rep
 - **R44:** `transport-and-screen-edge` fails under load and passes alone. The gate runs host acceptance alone.
 
 Tools and shells:
-- Run `tools\build.cmd` in PowerShell. PowerShell `*>` writes UTF-16 logs. Use PowerShell for `tasklist` filters.
-- Wait for the background job's result file. If stopping a pool, check for its children.
+- PowerShell `*>` writes UTF-16 logs. Use PowerShell for `tasklist` filters.
 
 Presentation:
 - Never force `F117R_OBSERVE_PAGES=1` on live presentation. `drawfeed`/`rerun` changes need the full gate plus
@@ -108,10 +95,8 @@ Presentation:
 ## Where things are
 
 - Game install `D:/GOG/F-117A`: never mounted or written; copy per run that needs state.
-- Sound board clips and renderer: `C:/Users/Tideg/f117-recomp-local/sound-board`;
-  MT-32 ROMs: `C:/Users/Tideg/f117-recomp-local/roms`; the sound page: https://claude.ai/artifact/F1L8R5uFN1BPhf4aiuCfFK.
+- In `C:/Users/Tideg/f117-recomp-local`: `sound-board` (clips, renderer), `roms` (MT-32). Sound page: https://claude.ai/artifact/F1L8R5uFN1BPhf4aiuCfFK.
 - Generated code `C:/Users/Tideg/f117-recomp-local/gen` (never committed); coverage and route outputs beside it.
-- Ghidra 12.2: `D:/ghidra-trial/ghidra/ghidra_12.2_PUBLIC`; reuse `proj/all_SETUP.gpr`, `proj/rng_SETUP.gpr` and `out_ranges/`. Resolve address aliases against matched starts first (VGAME `1132:0002` aliases `1058:0DA2`; `1132:0052` aliases `1058:0DF2`). Verify decompiler leads against bytes, routes and lockstep/mutation/acceptance checks.
 - Proofs, gates and evidence: `D:/f117-gate/` (`p2-*` proofs, `p2-batch-*-accept` gates, `kit/`, `accept-kit/`,
   `kit-libs/`, `census.tsv`, `checklist-full-20261026/`, `bn-budget/`).
 - Worktrees `D:/f117-wt` (`setup-main-0010` and `mission-generation-4239` carry private /Od overrides: never merge
@@ -126,4 +111,4 @@ Presentation:
   Stage files by name; never stage the owner's `4k60.bat` or `original-fixed.bat`.
 - **Public repo, code only:** no game data, generated C, raw captures or private-project references
   ([docs/provenance.md](docs/provenance.md)).
-- Long commands (over about 30 s) run in the background. While waiting, do a doc pass over every `.md`.
+- Long commands (over about 30 s) run in the background.

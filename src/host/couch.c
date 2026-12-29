@@ -27,6 +27,18 @@ int couch_menu_scancode(int button)
     }
 }
 
+int couch_manual_scancode(int button)
+{
+    switch (button) {
+    case COUCH_BTN_LEFT_SHOULDER: return COUCH_SC_PAGEUP;
+    case COUCH_BTN_RIGHT_SHOULDER: return COUCH_SC_PAGEDOWN;
+    case COUCH_BTN_WEST: return COUCH_SC_MINUS;
+    case COUCH_BTN_NORTH: return COUCH_SC_EQUALS;
+    case COUCH_BTN_RIGHT_STICK: return COUCH_SC_F1;
+    default: return 0;
+    }
+}
+
 int couch_back_toggles(int back_bound)
 {
     return !back_bound;

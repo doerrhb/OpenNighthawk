@@ -1,5 +1,8 @@
 # In-game settings
 
+See also: [the three looks](pictures.md), [every command-line option and the settings file](options.md),
+[controllers](controllers.md).
+
 Open the menu with the tilde key (or a gamepad's Back button). Use Up/Down to choose a row, Left/Right
 to change a value, and Enter to open a page or choose an action. Escape goes
 back one page. On a gamepad the D-pad moves, A is Enter and B is Escape. Quit OpenNighthawk, near the end of the main
@@ -7,7 +10,7 @@ page, quits the game (edits not saved are dropped). A description below the list
 Blue values differ from their defaults; a star marks a pending restart change.
 
 **High-refresh mode (120+ Hz)** is experimental. Set `high-refresh = off|auto|on`
-in the INI, use `--high-refresh off|auto|on`, or change it in Video and restart.
+in the INI, use `--high-refresh off|auto|on`, or change it on the Display page and restart.
 Off is the default. Auto enables it for Remastered GPU rendering above 65 Hz
 or with VSync off, including a 60 Hz display with VSync disabled. On forces
 it for Remastered GPU rendering. It allows two render copies in flight and
@@ -33,6 +36,14 @@ A Roland on a Windows MIDI port can only be turned down here.
 The same names with a leading `--` work
 on the command line. Roland uses MIDI expression, so the response depends on
 the synthesizer and existing reverb can decay after a change.
+
+Terrain masking (main page, 24 Dec 2026; [how it works](terrain-masking.md)) decides whether mountains and hills block the view.
+Realistic hides you from radars, pilots and missiles behind one, and them and your targets from you; Original lets everyone see
+through the land, as the 1991 game does. It is the same in Original, Enhanced and Remastered, does not depend on Fixes, and is
+applied after a restart. The key is `terrain-masking = original|realistic`. The setup wizard explains it and asks, with "on" as the
+answer to a plain Enter; scripted setup takes `-TerrainMasking original`. A settings file without the key gets the same question
+once, before the game starts, answered with the keyboard, the mouse or a gamepad; closing the window there asks again next time.
+A replay, a test run and a run without a settings file never ask, and then it is off. Recordings store it.
 
 PC of the era (main page, R115, 18 Dec 2026) sets the game's pace while no fix holds it: Fixes Original, or
 Custom without D1REAL. The original paces its world by how fast the PC draws, so a modern machine plays it faster
@@ -90,15 +101,49 @@ set and take effect after restart.
 
 Folders accepts typed or pasted paths: the game folder, the MT-32 ROM folder,
 the Mac recordings, the save folder (pilots, settings history and recorded
-flights) and the screenshots folder (Tab saves PNG pictures there; empty means
-Pictures\OpenNighthawk). Enter keeps an edit, Escape undoes it,
+flights), the screenshots folder (Tab saves PNG pictures there; empty means
+Pictures\OpenNighthawk) and the manual (a PDF file; empty means the game's own). Enter keeps an edit, Escape undoes it,
 and Backspace clears a folder choice. Save writes folder changes; they apply
 after restart. Choose Fixes
 wraps complete descriptions and scrolls by their actual rendered height.
 
+## The manual
+
+The Manual tab (Tab from Keys, or *Game manual...* on the main page of the settings) shows the game's own PDF manual
+inside the game. The game is paused while it is open, and the page is drawn again at every size, so it stays sharp.
+
+| Keys | Mouse | Gamepad | What it does |
+|---|---|---|---|
+| Left, Right, Page Up, Page Down, Space | wheel | LB, RB, D-pad | the page before or after |
+| Up, Down (and Left, Right on an enlarged page) | wheel, or drag the page | D-pad | move over the page |
+| `+`, `-` | Ctrl and the wheel | Y, X | larger, smaller (up to 4 times) |
+| Enter | click a line | A | the table of contents; Enter or a click goes to that chapter |
+| a number, then Enter | | | go to that page of the file (the number printed on the page is 2 lower) |
+| a letter, or Ctrl+F | | | search, see below |
+| F1 | click `F1: note` | R3 | open or close the [errata note](manual-errata.md) on pages where the manual differs from the game |
+| Home, End | | | first, last page |
+| Esc | | B | back |
+
+The page and size are kept until you quit.
+
+**Searching.** Type a word. The manual turns to the first place from the page you are on and marks every place on the page,
+the current one in orange.
+
+- Enter or Down goes to the next place, Up or Shift+Enter to the one before (F3 and Shift+F3 work too, also after the search is closed). Backspace corrects, Esc ends the search.
+- Several words are found when they stand in that order, also across a line end. Capitals, commas and apostrophes do not matter, and hyphens can be left out: `f117` finds *F-117*.
+- `bomb` also finds *bombing*. A space at the end asks for the whole word. If no word begins with what you typed, words that contain it are shown (`raft` finds *aircraft*).
+- Use Ctrl+F to start with a number. You can search for labels and many of the small numbers in diagrams. Some tiny print in pictures is hard to read.
+- In the controls appendix, try the action with its key, such as `slot view shift f1`. Type `plus`, `minus`, `equals`, `slash`, `greater-than` or `less-than` for a key shown as a symbol.
+- Only the `Manual.pdf` that GOG and Steam deliver (it is the same file) can be searched. Other PDFs can be read, not searched. There is no search on the gamepad.
+
+Setup copies the manual from your GOG or Steam folder into `library\manual`. The game looks at the `manual` setting
+(Folders, or `--manual FILE`), then for `Manual.pdf` or another PDF with "manual" in its name in the game folder, then in
+the library. An install made before the manual was added gets it when you run setup again, or with
+`library.cmd -Manual FILE.pdf`. Any other PDF works too.
+
 Developer verification is documented in [host-acceptance.md](host-acceptance.md).
 
-Subtitles and messages (Video, applied at once): Radio subtitles turns the radio-call text on. Subtitle size: Auto (default) draws a
+Subtitles and messages (Text and messages, applied at once): Radio subtitles turns the radio-call text on. Subtitle size: Auto (default) draws a
 line large when it fits the picture and wraps longer lines at the smaller size; Normal always uses the smaller size. Subtitle position:
 Bottom (default) or Top. Short messages, such as the screenshot note, use the other edge so the two never overlap. Screenshot message
 (default Yes) shows the "Saved ..." note after a screenshot; No keeps the picture clear and still saves the file. Text wraps onto up to

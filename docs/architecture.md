@@ -3,8 +3,8 @@
 How the recompilation is built, and why it can claim 1:1 parity with the
 original DOS game. Written for contributors: people extending the recompiler
 or the runtime, or checking a parity claim. Current figures and open work are
-in [roadmap.md](roadmap.md); building and running are in the
-[README](../README.md); the current working state is in
+in [roadmap.md](roadmap.md); building and checking are in
+[building.md](building.md); the current working state is in
 [../handoff.md](../handoff.md).
 
 ## The idea in one paragraph
@@ -318,7 +318,7 @@ fallback instructions, not everything that ran.
   module (by name and file hash): fixes, matched routines and observer
   hooks. Fixes start off in the core and headless runner; the application
   enables the normal-play set (the options are in the
-  [README](../README.md#running)). Ordinary parity routes explicitly start
+  [options reference](options.md)). Ordinary parity routes explicitly start
   with none; fix-specific routes enable their tested fixes. Replays restore
   their recorded set (no header means none). Matched routines are always on
   for the recompiled engine; observer hooks are always on under both engines
@@ -546,7 +546,7 @@ route has a strong observer that checks what the milestones cannot:
 |---|---|---|
 | landing | `landing_pilot.py` | ground contact inside the home approach box, stop at idle, gear and brakes, the original countdown, parent flight block result 0 / status 3 |
 | recon, recon_return, recon_career | `recon_pilot.py`, `career_check.py` | exposure count and photo-credit events, intact targets, camera retained, both photos for the return, the saved ribbon bytes |
-| strike, strike_return, strike_training, strike_training_d8 | `strike_pilot.py` | weapon release, matching hit, credit, landing at home |
+| strike, strike_return, strike_training | `strike_pilot.py` | weapon release, matching hit, credit, landing at home |
 | cargo, cargo_d5_fixed, cargo_return | `cargo_check.py` | the released crate's ground impact and delivery area; no credit without `--fix D5`, credit with it |
 | cargo_pilot | `cargo_check.py` | the same delivery from a closed-loop pilot (`tools/cargo_pilot.py`): the crate released by the aircraft's own state |
 | secret_airstrip(_return) | `airstrip_check.py` | strip approach box, 8Bh event, store consumption, return leg |
@@ -927,3 +927,18 @@ speech takes the Macintosh recording, then the PC speaker; music takes the Mac r
 them and maps game sound ids to Mac resources; none are in the repository. With Roland as the music driver, `--adlib-effects` lets the AdLib effects driver play the effects beside it. The
 sound-id table, the open mappings and the code proof of ids across the three drivers are in [sound-board.md](sound-board.md), [sound-id-table.md](sound-id-table.md) and
 [sound-code-proof.md](sound-code-proof.md). The policy is a host-side choice of what is heard; how requests are intercepted is described in sound-board.md.
+
+**The manual (the menu's third tab).** `src/host/manual.c` holds the pages, sizes, scrolling, table of contents and text, without a window (`tests/test_manual.c`);
+`src/host/manualview.c` shows it: a worker thread draws pages, the main thread keeps the last few as textures. `src/host/pdfdoc.c` draws a page with Windows'
+`Windows.Data.Pdf`, called from C with the few interfaces declared by hand, because the Zig build has no Windows Runtime headers. Two traps: Windows
+multiplies the asked size by the display's scaling, so the factor is measured from what came back; and the component must be unloaded before the program
+ends (`CoFreeUnusedLibrariesEx` when the manual closes), or its own clean-up crashes at exit. `src/host/pdfoutline.c` reads the table of contents, which
+Windows does not give, from the file itself, with every offset and count checked. `F117_PDF_TRACE=1` prints whether the component was unloaded.
+
+**The manual's search.** The pages are pictures with a text behind them that a scanner's software guessed badly, in an order of its own. `src/host/pdfoutline.c` reads that text
+(`src/host/inflate.c` undoes the compression), and `src/host/manualtext.c` turns it into the printed one, with each word's place on its page, by the list in `src/host/manualtext_data.c`:
+which word comes next, which letters of it change, where it stands. The list fits one file only, checked by a sum over its text; for any other PDF there is no search. The manual's text is
+kept private. When the PDF omits a word or misreads it beyond use, the list stores the replacement under a mask derived from the PDF's own text.
+`tools/manual_text.py` builds the list from the reviewed transcription. The controls appendix pairs actions with keys in row order and spells out symbol keys.
+`test_manual --every FILE` checks the start and end of every one-, two- and three-word search on each page. It fails on a missed location.
+`test_manual --text FILE` prints the words and highlight positions for comparison with the transcription using `tools/manual_text.py --check`.

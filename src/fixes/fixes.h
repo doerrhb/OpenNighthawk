@@ -11,6 +11,12 @@
 
 #include <stdio.h>
 
+/* Room for the fixes and for the list of their ids as text (session logs, the
+ * .fixset file, the menu, the INI). fixes.c refuses to compile past FIXES_MAX;
+ * an id has at most 7 characters. */
+#define FIXES_MAX 128
+#define FIXES_TEXT (FIXES_MAX * 10)
+
 /* Register every fix (off). Safe to call more than once. */
 void fixes_register(void);
 /* Switch a fix by its bug ID ("D5"), or "all"; the number switched. */
@@ -29,6 +35,11 @@ int  fixes_enable_list(const char *ids);
 size_t fixes_pending_size(void);
 void fixes_pending_save(void *dst);
 void fixes_pending_restore(const void *src);
+void fixes_pending_drawing(void *saved);         /* the saved state is a copy's that only draws */
+/* D34's records past the game's table of destroyed objects, oldest first: level, object, cell x, cell y, type. */
+const uint8_t (*fixes_scene_records(int *n))[5];
+/* D192: which object of a map tile (n records of 7 bytes at DS:list) the entry stands on, or -1. */
+int fixes_stands_on(const machine_t *m, uint16_t ds, uint16_t list, int n, int entry);
 /* machine_hooks.file_data: the data corrections of the fixes that are on. */
 void fixes_file_data(void *user, machine_t *m, const char *name, long size, long pos,
                      uint8_t *buf, size_t n);

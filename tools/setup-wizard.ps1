@@ -2,17 +2,21 @@
 # shows only its stage lines ('## ...') and a live progress line, writes everything to a log, installs the settings, and removes the build
 # workspace. A Windows PowerShell 5.1 pipeline inside one process would turn any tool's warning on standard error into a fatal error, so the
 # build runs in a child whose combined output is read line by line.
-# Scripted use: -AcceptLicences asks nothing and takes the defaults (or -InstallDir, -NoDesktopShortcut, -StartMenu, -KeepBuildFiles, -Portable, -PlayStyle original).
-# -LauncherProgress (used by RecompLauncher through prepare.cmd) also prints lines like 'progress 0.40 Compiling the game' on standard output as the stages pass.
+# Scripted use: -AcceptLicences asks nothing and takes the defaults (or -InstallDir, -NoDesktopShortcut, -StartMenu, -KeepBuildFiles, -Portable, -PlayStyle original,
+# -TerrainMasking original). Terrain masking is then realistic for a new install, original with -PlayStyle original; kept settings that
+# never chose it are left alone, and the game asks once on its first start.
+# -LauncherProgress (used through prepare.cmd by RecompLauncher and Quiver Launcher) also prints lines like 'progress 0.40 Compiling the game' on standard output as
+# the stages pass, and takes the defaults. Without -AcceptLicences (Quiver does not pass it) it asks about the licences in a window.
 [CmdletBinding()]
 param([string]$Data,[string]$Work,[string]$ArchiveFolder,[ValidateSet('Zig','VisualStudio')][string]$Compiler='Zig',
       [string]$InstallDir,[switch]$NoDesktopShortcut,[switch]$StartMenu,[switch]$KeepBuildFiles,[switch]$NoSystemEntries,[switch]$Portable,[string]$MacSource,[string]$Mt32Roms,
       [ValidateSet('original','enhanced','remastered')][string]$Presentation,[ValidateSet('wide','4:3')][string]$RemasterView,
-      [ValidateSet('original','near','far','maximum')][string]$DrawDistance,[ValidateSet('recommended','original')][string]$PlayStyle,[switch]$AcceptLicences,[switch]$LauncherProgress)
+      [ValidateSet('original','near','far','maximum')][string]$DrawDistance,[ValidateSet('recommended','original')][string]$PlayStyle,[ValidateSet('realistic','original')][string]$TerrainMasking,[switch]$AcceptLicences,[switch]$LauncherProgress)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'setup-paths.ps1')
 . (Join-Path $PSScriptRoot 'setup-licences.ps1')
 . (Join-Path $PSScriptRoot 'setup-library.ps1')
+. (Join-Path $PSScriptRoot 'launcher-starter.ps1')
 
 # Console QuickEdit: a click in the window starts a text selection, which pauses a running program's output until Enter or Esc (a white box and a
 # frozen setup). Switched off for this window while the wizard runs, and put back as it was at the end. Not applicable when output is redirected.
@@ -31,7 +35,7 @@ try {
     }
 } catch { $quickEditWas = $null }
 
-$interactive = -not $AcceptLicences
+$interactive = -not $AcceptLicences -and -not $LauncherProgress      # a launcher runs this without a console that can answer
 $started = [Diagnostics.Stopwatch]::StartNew()
 $logLines = [Collections.Generic.List[string]]::new()      # kept in memory until the log's folder is known
 $logPath = $null
@@ -136,7 +140,6 @@ try {
     $repo = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..')).TrimEnd('\')
     $global:F117LauncherInstall = [bool]$LauncherProgress      # setup-paths.ps1: a launcher install writes its library inside its package
     if ($LauncherProgress) {
-        if (-not $AcceptLicences) { throw 'Accept the build-tool licences in Easy Setup before continuing.' }
         if (-not $InstallDir) { $InstallDir = $repo }
         # keeps_copy (recomplauncher.json): a rerun for a new release without the player's copy builds from the library's copy of it.
         if (-not $Data -and (Test-Path -LiteralPath (Join-Path $InstallDir 'library\dos\VGAME.EXE'))) { $Data = Join-Path $InstallDir 'library\dos' }
@@ -204,6 +207,12 @@ try {
         throw ("Setup needs about 1.5 GB free on {0} while it builds, and {1:N1} GB is free. The build tools (about 250 MB) and the compiler's intermediate files for the translated game and its libraries (about 1.2 GB) are kept until the build finishes, then removed; the installed game is about 35 MB." -f $drive, ($free / 1GB))
     }
 
+    if ($LauncherProgress -and -not $AcceptLicences) {
+        [Console]::Out.WriteLine('progress 0.00 Waiting for your answer in the licence window')
+        [Console]::Out.Flush()
+        Confirm-F117LicencesInWindow -Compiler $Compiler -Folder $repo
+        Log 'Licence terms accepted in the window.'
+    }
     if ($interactive) {
         Confirm-F117Licences -Compiler $Compiler
         Log 'Licence terms accepted.'
@@ -263,6 +272,8 @@ try {
         if ($DrawDistance) { $settings['draw-distance'] = $DrawDistance }
         if ($PlayStyle -eq 'original') { $settings['fixes'] = 'original' }
         if (-not $keep) { $settings['era-pc'] = '486DX-33' }   # a new install has chosen: no one-time offer in the game
+        if ($TerrainMasking) { $settings['terrain-masking'] = $TerrainMasking }
+        elseif (-not $keep) { $settings['terrain-masking'] = $(if ($PlayStyle -eq 'original') { 'original' } else { 'realistic' }) }
     }
     if ($interactive) {
         # An existing install's settings come first: keeping them also keeps the sound setup they hold, so it is not asked for again.
@@ -312,6 +323,15 @@ try {
             if ($f -eq 1) { $settings['fixes'] = 'original' }
             $settings['era-pc'] = '486DX-33'
             Write-F117Text 'This only sets the starting point. Press the ` key (left of 1) at any time in the game to open the settings: switch between these, pick which fixes to use, choose the PC the game runs on, and set the picture and sound the way you like.'
+        }
+        # Terrain masking (owner, 24 Dec 2026): explained and asked once, also when older settings that never chose it are kept.
+        if (-not $keep -or -not ($existingLines | Where-Object { $_ -match '^\s*terrain-masking\s*=' })) {
+            Write-F117Heading 'Terrain masking'
+            Write-F117Text 'In the original game radars, pilots and missiles see straight through mountains. With realistic terrain masking, mountains and hills block the view for both sides. Fly low behind a ridge and the enemy loses you, but you cannot lock, guide a laser bomb or photograph what you cannot see either.'
+            Write-F117Text 'Not sure? Press Enter: on is recommended. You can change it at any time in the game: press the ` key and choose Terrain masking.' 'Gray'
+            $settings['terrain-masking'] = $(if (Ask-YesNo 'Turn on realistic terrain masking?' $true) { 'realistic' } else { 'original' })
+        }
+        if (-not $keep) {
             Write-F117Heading 'Settings'
             Write-F117Text 'Choose your settings now, or take the defaults. Either way you can change everything later in the game: press the ` key (left of 1) for the settings menu.'
             if (Ask-YesNo 'Choose settings now?' $false) {
@@ -515,6 +535,12 @@ try {
         if ($t -and $t.StartsWith($Work + '\', [StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $desk -Force; Log 'Removed the earlier build''s desktop shortcut.' }
     }
 
+    # Decomp Buddy unpacked this package into its own folder for the game: its Play button needs a program there (launcher-starter.ps1).
+    if (-not $LauncherProgress -and (Test-Path -LiteralPath (Join-Path $repo 'decomp-buddy.json'))) {
+        try { New-F117LauncherStarter -Package $repo; Say 'Decomp Buddy can now start the game: press Play there.' }
+        catch { Log "The starter for Decomp Buddy was not made: $($_.Exception.Message)" }
+    }
+
     # Clean up the build workspace (about 1.4 GB) unless asked to keep it.
     if ($KeepBuildFiles) { Say "Build files kept in $Work" }
     else {
@@ -543,7 +569,8 @@ try {
 } catch {
     Write-Host ''
     Say ('Setup did not finish: ' + $_.Exception.Message) 'Magenta'
-    if (-not $writer) { Open-Log (Join-Path $env:TEMP 'OpenNighthawk-setup') }
+    # Quiver Launcher gives the step a temporary folder of its own and deletes it afterwards: a launcher install's log goes where its others are.
+    if (-not $writer) { Open-Log $(if ($LauncherProgress -and $InstallDir) { Join-Path $InstallDir 'logs' } else { Join-Path $env:TEMP 'OpenNighthawk-setup' }) }
     Say "Setup log: $logPath" 'Gray'
     $exitCode = 1
 } finally {

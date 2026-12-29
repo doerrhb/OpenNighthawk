@@ -21,7 +21,55 @@ holds: **2.1.0** (the program in the `F117a Stealth Fighter 2.1` folder of the 2
 version resource says "Version 2.1.0, 1994") and **2.3.2** (inside `F117A Version 2.32 Update.image`,
 code 248,520 bytes against 252,860). Addresses below are 2.3.2 unless marked 2.1.0.
 
+## DOS releases (473.01 to 473.04)
+
+Checked 22 December 2026, to see whether a patch could explain where the code and the manual disagree. **It cannot: no DOS release changed a gameplay rule or table.**
+
+| Version | Date | What changed |
+|---|---|---|
+| 473.01 | Newest data files 26 August 1991 | First release, according to [DOS Days](https://dosdays.co.uk/topics/Games/game_f117.php) |
+| 473.02 | Probably October 1991 | New colours for the HUD, panels and messages; the joystick repair below; Num Lock switched off; Alt+Q no longer records the flight; the Persian Gulf and Libya mission files corrected; MT-32 music data |
+| 473.03 | Files 10-25 October 1991; on MicroProse's bulletin board 6 November 1991 | Speech, faster palette writes, new models, messages for low memory and a write-protected disk, fuller debriefing captions. Its `READ.ME` also lists lock-ups and "some bugs in the 3D portion" |
+| 473.04 | File 5 June 1992; on the board 29 June 1992 | Only `VGAME.EXE`. "Corrects the stealth mountains, no-credit for cargo drops, and all other reported problems" |
+
+The dates and notes come from the patches in `references/PC DOS Patches` and from `mpslong.txt` in the
+[archived MicroProse FTP site](https://archive.org/details/ftp.microprose.com). A press release there announced the game for spring 1991.
+Most data files are dated June to August 1991. The first two versions are in the [Total DOS Collection](https://archive.org/details/total-dos-collection-f_202401);
+the owner supplied both archives (`references/PC DOS Version`, not in the repository). They were only read, never run.
+
+| File | 473.01 | 473.02 | 473.03 | 473.04 |
+|---|---|---|---|---|
+| VGAME.EXE | 95,577 | 95,690 | 95,634 | 95,979 |
+| START.EXE | 45,780 | 47,387 | 47,100 | 47,100 |
+| END.EXE | 24,155 | 24,155 | 24,203 | 24,203 |
+| KU.WLD, LB.WLD | 2,542, 2,171 | 2,558, 2,159 | 2,558, 2,159 | 2,558, 2,159 |
+
+- 473.01's START.EXE is not as MicroProse shipped it: someone repacked it (PKLITE) with the aircraft quiz switched off. The rest of its code fits the other versions.
+- **EGA edition, v1473.01:** a separate 16-colour program with files of September and October 1991, also on the Internet Archive. It is not the first release.
+
+**How they were compared.** VGAME, START and END of all four were unpacked and aligned instruction by instruction, with addresses masked, and their initialised data was
+compared byte by byte. Scripts: `private/detection1222/versions/`.
+
+- **Tables.** Weapon ratings, missiles, radar, damage and scoring are the same in all four. Every data difference in VGAME is a colour, a font, a text, a moved address or a new flag.
+- **Bugs.** All D110 to D168 faults (D169 to D177 are the same code and data) in VGAME, START and END were looked up at their own addresses. They are in 473.01 already, except D138 in 473.02.
+- **Sound drivers and logo.** D152, D153 and D154 are in the 473.01 drivers too, and so is the clock routine of D166. `MPS_LOGO`, `PLAYER` and `F117.COM` never changed (D135, D160, D161).
+- **Joystick (D138).** 473.02 changed one test in VGAME, START and END, so that a joystick that stops answering no longer causes a division error. 473.03 and 473.04 keep it only in
+  VGAME: their START and END have the 473.01 test again.
+- **Alt+Q.** 473.01 ended the flight with result 1, which is recorded. Since 473.02 it uses result 7, which only ends the program loop.
+- *Stealth mountains (473.04):* the ground-contact flag `[C6B2]` is now saved before the display pass and put back after it (`04B1`-`04BD`), so drawing effects can no longer
+  change it. That is our reading of the note.
+- *Cargo drops (473.04):* the credit code is the same in all four. The routine only gained a local variable that nothing uses, so the fix was not finished. That agrees with
+  [D5](bugs.md#d5-supply-drops-never-award-credit).
+- END, SETUP, the three sound drivers, speech and the world files of 473.03 are byte-identical to ours. START differs only in the three bytes that GOG and Steam use to switch off the quiz.
+
+**Not decoded:** which objects the changed mission files move or add (KU.WLD has one more entry in 473.02), and the MT-32 music data.
+
+**The F-19 manual (1988)** is the parent of ours. It says the same about first- and second-generation infrared missiles, shoulder-launched missiles over troops and beam
+riding, so those passages are inherited text. The number table on our p. 139 is not: F-19 used letter grades.
+
 ## Macintosh (2.1.0 and 2.3.2, 1994)
+
+D110 to D166 against the 2.3.2 code: [gameplay-audit.md](gameplay-audit.md#mac-232-comparison).
 
 - **Files.** The owner's archives in `references/Mac Version`. `unar` (The Unarchiver's
   command-line build, run from a user folder without installing) extracts the 2.3.2 archive to a
@@ -59,7 +107,7 @@ code 248,520 bytes against 252,860). Addresses below are 2.3.2 unless marked 2.1
     guard; launch `0314C`-`031E4`), D1SLOT (`04268` cancel, `03CB8` decrement; call order traced so
     no path skips it), D1PROX (`03F8C`-`03F9E`, `(speed << 3) / S`), D1ACCEL (`0383A`-`03858`), D4
     (mission table `CODE02:00D90`; the world data is byte-identical), D5 (`03D3A`-`03D5C`), D6
-    (`032C0`-`03314`), D7 through D8 (`03C16`-`03C26`), D12 (`CODE07:005B2`), Q9, Q10, Q11 (retired on 1 November in the DOS list: the original relies on that wrap), Q13a
+    (`032C0`-`03314`), D7 through D8 (`03C16`-`03C26`; since 24 December no longer counted a defect), D12 (`CODE07:005B2`), Q9, Q10, Q11 (retired on 1 November in the DOS list; see its correction), Q13a
     (`CODE13:0327C`), Q13b (`CODE08:0092C`), Q14 (the overdue string, `CODE12:0198C`), Q19 (Enemy
     Troops, `CODE08:027CE`), Q21 (was D75, `CODE10:0207A`), Q22 (the armoury, `CODE05:017B8`) and the
     roster fix-up (`CODE05:0531C`).
@@ -86,6 +134,34 @@ code 248,520 bytes against 252,860). Addresses below are 2.3.2 unless marked 2.1
   as if it starts a pinned-speed game at S 4 until the speed is changed (suspected, not run).
 - **Aside.** Its fonts are named `CivBabylon`, `CivZulu` and so on, reused from MicroProse's
   Macintosh *Civilization*.
+
+### Flight lighting on the Mac
+
+The Mac flight code updates colours in stages, as DOS does. In the local 68k
+disassembly, `CODE13` at 7468h uses the low six bits of the clock at FFFFCC7Eh.
+At phases 10h, 20h and 30h it updates palette entries 60h–97h, A0h–CFh and
+D0h–FFh respectively. The last range includes the E4h and E8h cloud colours.
+DOS also updates 10h–4Fh at phase zero when bit 6 is clear. The Mac routine
+skips phase zero. The selector at FFFFB8E2h chooses the source table. FFFFE72Ch suppresses
+automatic updates when set. The control at 0C10h cycles through all four
+combinations of those two flags. In DOS, Alt-N sets the override at 43DCh
+and toggles the selection at 368Ah. Cockpit visibility is separate at 368Ch.
+
+## DOS lighting modifications
+
+- **PixelWings Cockpit Panel & Palette Mod 1.1.** Comparing the unpacked
+  473.04 VGAME image with the supplied mod shows the same three base palette
+  choices. Aligning the tables by their 16-colour prefixes, 210, 329 and 511
+  of the 768 component bytes differ at 164Ah, 194Ah and 1C4Ah respectively.
+  The mod therefore includes lighting changes inside VGAME itself. Its readme
+  describes dim panel lighting and darker nights in Europe and North Cape,
+  with residual light in desert theatres. These are the author's observations.
+- **F117-2Enhanced.** In the inspected source, `enhanced/hr_night.c` gates
+  `--true-night` on the night mission flag at 3658h and the main 3-D view.
+  It skips the map. The compositor scales live palette colours using sky
+  elevation or scene distance, preserving identified lights. The pass leaves
+  game memory alone. This is a night mission effect, independent of the
+  staged DOS palette transitions.
 
 ## Amiga (3.01, 18 October 1993)
 

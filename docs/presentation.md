@@ -1,5 +1,7 @@
 # 60+ fps and 4K: design and status
 
+For players: [the three looks](pictures.md). This page is the design record.
+
 Roadmap Phase 3 asks for 60+ frames a second and 4K output; the owner's target is **4K at 60 Hz** (a 16.67 ms
 host-frame budget) and, for the method, any scale and any refresh rate, lower or higher. This page describes the
 optional presentation modes, the rules each part follows, the decisions that constrain them and the measurements
@@ -559,6 +561,21 @@ which interpolation between real frames cannot hide. Evidence: `D:/f117-gate/pre
 **Not established.** The colour-display HUD (`[43DE]` set: tape and text colour 10, ladder 47) was in no capture; the
 fine strokes take their colour from the state and the tape's text block, and the original's art may differ. Nothing
 here has been judged on a physical display.
+
+## Remastered ground and cloud depth (R122)
+
+The runway, apron, sea and desert tiles must let objects standing on them win a depth tie.
+The rasteriser gives objects priority over pixels with owner bit 800h. Only a placement at
+height zero whose polygons all pass the R48 level test receives that bit and the matching
+`flat` flag. The two horizontal cloud plates in Libya, the Persian Gulf and the Middle East
+therefore participate in ordinary depth testing. Their faces are at 8,192 and 10,240.
+
+Compare `position[1]` with minus the eye height used to place that instance. The walker
+uses DS:49B0. Native far placements carry the pick's `oz` into both serial and worker
+draws. In one Middle East view the walker held 20,024 while level 3 used 1,252 and
+level 4 used 313. Using the walker value for all three would disqualify real ground.
+The local mesh template uses zero for both heights so level decals still take the
+per-instance path.
 
 ## The state-driven sky and ground bands
 

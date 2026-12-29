@@ -395,7 +395,7 @@ Notes that still matter:
   steering, gravity, terrain contact, blast, supply objectives, proximity
   damage, markers; four seeds, all 25 callee-return checks. Replay 8,459
   calls. The supply arm (normally bypassed by D5) is reached only by a staged
-  fixture; the entry keeps the D5, D8, D1TTL, D1SLOT, D1PROX and D1ACCEL
+  fixture; the entry keeps the D5, D1TTL, D1SLOT, D1PROX and D1ACCEL
   hooks. `D:/f117-gate/frame-683e`.
 - `5046` ground defences (195 instructions): damage/stealth bars, site reload
   and engagement, incoming marker and arc, warning countdown; the reload's
@@ -711,8 +711,8 @@ Each is fixed; the named regressions keep the failing seed or case.
   matched body with a fix site after its entry now declines while that fix is
   on (a `fix_inside` guard; 23 bodies in `src/matched/matched.c`, among them
   `3ADA` with D1 and D1REAL, flight input with D1REAL,
-  `vgame_scene_set_override` with D34 and `vgame_detect_evaluate` with D6). No
-  route triggers D34 or D6 yet.
+  `vgame_scene_set_override` with D34 and, before D6 was retired,
+  `vgame_detect_evaluate` with D6).
 - **Shared hooks.** `1450`'s address is also the presentation observer's
   frame-phase hook; it calls `observe_game_draw` itself and is on the
   `deliberate` duplicate list in `tests/test_overrides.c`.
@@ -751,14 +751,14 @@ Each is fixed; the named regressions keep the failing seed or case.
 ## Phase 3 - fixes and enhancements (switchable)
 
 - [x] **Code overrides** attach fixes: hand-written C registered for a module
-      address, pinned to the shipped file by hash. Normal play enables all
-      34; core/headless and ordinary parity keep them off. `--fix none`
+      address, pinned to the shipped file by hash. Normal play enables the recommended
+      set of 38; core/headless and ordinary parity keep them off. `--fix none`
       restores the original and `--fix ID` adds selected fixes. Inert when off. Details:
       [architecture.md](architecture.md#the-run-time).
-- [x] **Fixes for the original's bugs**: 34 normal-play switches (Q11 is retired), individually
+- [x] **Fixes for the original's bugs**: 115 normal-play switches (Q11 and [D6](bugs.md#d6-stealth-mountains) retired), individually
       selectable; recordings retain the selected set. Each linked entry gives
       the implementation and its focused evidence. D10, D35 and D36 remain
-      closed ([closed historical reports](bugs.md#closed-historical-reports)); `QUIZ` is a separate
+      closed ([closed historical reports](bugs.md#closed-historical-reports)); `QUIZ` is an
       opt-in option.
 
 | Fix | Verified behaviour |
@@ -773,13 +773,11 @@ Each is fixed; the named regressions keep the failing seed or case.
 | [D3](bugs.md#d3-keypad-keys-on-the-sound-driver-screen-quit-to-dos) | Keypad sound-board selection |
 | [D4](bugs.md#d4-secret-airstrip-missions-are-disabled-outside-the-gulf) | Secret airstrips outside the Gulf |
 | [D5](bugs.md#d5-supply-drops-never-award-credit) | Supply-drop credit |
-| [D6](bugs.md#d6-stealth-mountains) | Zero detection cover (owner choice) |
-| [D8](bugs.md#d8-laser-guided-bomb-pitch-clamp) | Laser-guided bomb pitch clamp; includes D7 |
 | [D11](bugs.md#d11-fragile-saves) | Atomic save replacement |
 | [D12](bugs.md#d12-ends-hidden-rating-tally-mixes-signed-and-unsigned) | Signed rating tally |
 | [D34](bugs.md#d34-the-destroyed-object-table-has-no-end) | Bound destroyed-object table |
 | [Q7](bugs.md#q7-zoomed-view-distance-uses-the-view-limit) | Zoomed-view range |
-| [Q11](bugs.md#q11-retired-far-model-positions-wrap-into-the-nearby-scene) | Full-width model-range cull (retired: the original draws two parked aircraft through the wrap) |
+| [Q11](bugs.md#q11-retired-far-model-positions-wrap-into-the-nearby-scene) | Full-width model-range cull (retired: it hid every other aircraft and missile; see the correction in bugs.md) |
 | [Q12](bugs.md#q12-the-cannons-ground-test-reads-a-stale-stack-word) | Pass the cannon ground-test unit |
 | [Q14](bugs.md#q14-an-overdue-objective-never-shows-time-expired) | Overdue objective text |
 | [Q15](bugs.md#q15-adlib-noise-take-over-reads-the-wrong-generators-count) | AdLib noise take-over count |
@@ -789,7 +787,7 @@ Each is fixed; the named regressions keep the failing seed or case.
 | [Q19](bugs.md#q19-the-enemy-troops-overlay-loses-its-place) | Enemy Troops overlay iteration |
 | [Q20](bugs.md#q20-a-click-can-leave-the-briefing-popup-on-the-map) | Briefing popup ownership |
 | [Q13a](bugs.md#q13a-a-sensorless-unit-reports-a-stale-range) | Sensorless range/bearing (owner choice) |
-| [Q21](bugs.md#q21-the-steering-brackets-width-comes-from-stale-stack) | Retain steering-bracket width (owner choice) |
+| [Q21](bugs.md#q21-the-steering-brackets-width-comes-from-stale-stack) | Steering-bracket width at any bank |
 | [Q22](bugs.md#q22-the-armoury-shortage-counts-a-repeated-draw) | Do not count repeated armoury refusals |
 | [Q4](bugs.md#q4-joystick-scaling-divides-by-an-unchecked-span) | Guard zero joystick spans (hardening) |
 | [Q13b](bugs.md#q13b-the-written-orders-test-the-wrong-bases-record) | Read the landing-base record (hardening) |
@@ -906,6 +904,7 @@ Each is fixed; the named regressions keep the failing seed or case.
       *Remastered* (built in the app and experimental; design in [remastered-design.md](remastered-design.md), state in [../handoff.md](../handoff.md); credit today per `py tools/progress.py`: widescreen 82%, depth-correct drawing 70%, longer draw distance 25%, interpolation 60%, no jitter not started, the owner's approval 0%): widescreen with a widened field of view, a longer draw distance, depth-correct drawing (the original sorts whole
       objects, so a far hangar's edge can be drawn over a nearer hangar until the camera is closer; owner's screenshots, 24 Oct) and no
       road or coastline jitter.
+      *The manual in the menu* (owner, 25 Dec; built): the player's own PDF manual on a third tab ([settings.md](settings.md#the-manual)). The built-in text layer contains many recognition errors. The game [applies corrections](architecture.md) to the player's own file. A second review checked all 184 scans and the positions returned by search. Pages where the manual differs from the game have a note ([manual errata](manual-errata.md), 26 Dec).
       *Also:* an in-game settings menu for every option now set on the command line or in an .ini, which also answers SETUP's
       joystick and sound-driver questions as typed keys (from the controller and sound-device settings; an option still shows them); controller and HOTAS support with
       remapping, an on-screen key reference and mouse where the original had it; the sound device (AdLib, Roland MT-32 via Munt, PC
@@ -1005,15 +1004,26 @@ this project did not build. Not scored by `tools/progress.py` (owner, 15 Oct 202
       lighting option of our own (time-of-day palettes, darker nights, panel lighting at night) written from the
       game's own palette and band state (R36's smoothing already reads it); (2) letting the player apply the mod
       to their own copy through the import wizard, as a user-supplied asset library entry, with the original files
-      untouched in a separate library folder. Open questions: which of its changes are palette data the game loads
-      at run time (so a Remastered palette override can read them) and which replace code or art; how the dark
-      nights interact with the lit-dots and far-light rules; whether the Original presentation stays unchanged.
-      Reading the mod would first need the owner's own download.
-- [ ] **Planned: realistic night sky from mission date, time and theatre** (owner, 29 Nov 2026; not started, not scored yet).
+      untouched in a separate library folder. [The comparison](other-versions.md#dos-lighting-modifications)
+      found palette data inside PixelWings' VGAME. Keep the Original presentation unchanged.
+      Test the lit dots, distant lights and cockpit at dawn, dusk and night, including Alt-N.
+      **The landing picture belongs to it** (owner, 23 Dec 2026): since [D184](bugs.md#d184-the-landing-picture-always-shows-the-takeoff-sky) its sky follows the
+      time of the landing, mixed from END's own dawn, day and night colours. If the lighting is changed, change this sky to match.
+
+      **Night sky from mission date, time and theatre** (owner, 29 Nov 2026).
       Alongside the realistic lighting work above, render a physically accurate night sky (starfield, moon phase/position,
       and twilight/night sky gradient) driven by the mission's actual date, time of day, and theatre latitude/longitude
       (relying on Q18's date-rollover fix so campaign dates stay valid), combined with an open-source night-sky generator
-      or ephemeris library (permissive licence, code-only provenance). Remastered opt-in; Original presentation unchanged.
+      or ephemeris library (permissive licence, code-only provenance). Make this opt-in for Remastered.
+      Draw the sky behind the existing clouds in Libya, the Persian Gulf and the Middle East.
+      These are scenery plates at 8,192 and 10,240 scene units. Their E4h and E8h colours
+      already fade with the palette. Avoid darkening them twice or adding duplicate cloud cover.
+      Check star and moon occlusion from below, between and above the plates, including
+      a theatre without clouds as a control. Keep clouds visual only, with no effect on
+      detection, collision or mission state.
+- [x] **Realistic terrain masking** (asked by the owner 21 Dec 2026, approved 24 Dec 16:56, not scored).
+      A setting in which mountains really block radars, heat-seekers and pilots' eyes, for both sides. Setup explains it and asks,
+      with "on" as the answer for players who are unsure. What it does, how it was checked and what it changes: [terrain-masking.md](terrain-masking.md).
 
 ## Housekeeping
 

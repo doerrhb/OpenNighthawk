@@ -43,10 +43,12 @@
 #include "colourblind.h"
 #include "controls.h"
 #include "joymap.h"
+#include "ask.h"
 #include "couch.h"
 #include "hostfiles.h"
 #include "remap.h"
 #include "keyref.h"
+#include "manualview.h"
 #include "subtitles.h"
 #include "macsound.h"
 #include "sidecar.h"
@@ -73,6 +75,7 @@
 #include "mt32.h"
 #include "drawfeed.h"
 #include "hud_overlay.h"
+#include "hud_state.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -298,6 +301,7 @@ static refresh_mode g_refresh_opt;
 static int g_vsync_opt = 1, g_low_latency_opt = 0, g_screen_shake = 1;   /* --vsync, --low-latency, --screen-shake */
 static int g_subtitles;                /* --subtitles: show the radio calls as text (subtitles.h) */
 static subtitles g_sub;
+static const char *g_manual_file;      /* --manual FILE (ini: manual): the PDF the Manual tab shows; NULL: the game's own (manualview.h) */
 static macsound *g_mac;                /* --mac-sounds DIR: the Macintosh recordings (macsound.h); NULL: none */
 static sp_source g_source[SP_KINDS];   /* the player's override per kind (soundpolicy.h): SP_NONE = the default order */
 
@@ -1927,13 +1931,26 @@ static int settings_root_steps(int row)
     return settings_steps_to_row(&state,row);
 }
 
+static SDL_Scancode padkey_from_name(const char *name)
+{
+    if (!strncmp(name, "Scan", 4) && name[4]) {
+        char *end;
+        const long id = strtol(name + 4, &end, 10);
+        if (!*end && id > 0 && id < SDL_SCANCODE_COUNT && *SDL_GetScancodeName((SDL_Scancode)id)) return (SDL_Scancode)id;
+    }
+    return SDL_GetScancodeFromName(name);
+}
+
 /* The controller-key list as f117a.ini holds it ("2:G,3:Left Shift"), written from the table; NULL clears the key. */
 static void padkeys_save(const char *settings_path)
 {
     char list[PAD_KEYS_MAX * (CONTROLS_KEYNAME + 6)] = "";
     for (int j = 0; j < g_npadkeys; j++) {
         const size_t used = strlen(list);
-        snprintf(list + used, sizeof list - used, "%s%d:%s", used ? "," : "", g_padkeys[j].button, SDL_GetScancodeName(g_padkeys[j].key));
+        const char *kname = SDL_GetScancodeName(g_padkeys[j].key);
+        char coded[24];
+        if (strpbrk(kname, ",;:")) { snprintf(coded, sizeof coded, "Scan%d", g_padkeys[j].key); kname = coded; }
+        snprintf(list + used, sizeof list - used, "%s%d:%s", used ? "," : "", g_padkeys[j].button, kname);
     }
     char *text = config_read_file(settings_path);
     char *out = config_set(text ? text : "", "pad-keys", list[0] ? list : NULL);
@@ -2648,6 +2665,25 @@ static int find_mt32_roms(const char *dir, const char **ctrl, const char **pcm, 
     return mt32_find_roms(files, n, ctrl, pcm, what, what_size);
 }
 
+/* A replay's fixes: only those the command line itself names, not f117a.ini's; the log's own come on top. Returns how many were named. */
+static int cli_fixes(int argc, char **argv)
+{
+    int from = 1, n = 0;
+    fixes_enable("all", 0);
+    for (int i = 1; i < argc; i++) if (!strcmp(argv[i], CONFIG_CLI_MARK)) from = i + 1;      /* no mark: no settings file was read */
+    for (int i = from; i + 1 < argc; i++) {
+        const int one = !strcmp(argv[i], "--fix"), set = !strcmp(argv[i], "--fixes");
+        if (!strcmp(argv[i], "--terrain-masking")) { fixes_enable("TERRAIN", !strcmp(argv[++i], "realistic")); n++; continue; }
+        if (!one && !set) continue;
+        const char *v = argv[++i];
+        n++;
+        if (!strcmp(v, one ? "none" : "original")) fixes_enable("all", 0);
+        else if (one) fixes_enable(v, 1);
+        else if (!strcmp(v, "recommended")) fixes_enable("all", 1);
+    }
+    return n;
+}
+
 /* Saves carry the fix set that last wrote them (docs/roadmap.md, Phase 3), in a file beside the save
  * folder, never in it: the game sees only its own files. Crossing between the original game (every fix
  * off) and a fixed set warns once, since a saved state one setting produces may be one the other never
@@ -2668,7 +2704,7 @@ static uint64_t era_clock(const char *v)
 }
 static int pace_held_by_fixes(void)
 {
-    char cur[1024];
+    char cur[FIXES_TEXT];
     fixes_enabled(cur, sizeof cur);
     for (const char *p = cur; (p = strstr(p, "D1REAL")) != NULL; p += 6)
         if ((p == cur || p[-1] == ' ' || p[-1] == ',') && (p[6] == 0 || p[6] == ' ' || p[6] == ',')) return 1;
@@ -2695,13 +2731,103 @@ static void era_offer(SDL_Window *win, const char *settings_path)
     joy_save(settings_path, "era-pc", g_era_pc);
 }
 
+/* Terrain masking (docs/terrain-masking.md) for a player who never chose: settings from before it existed, brought up to date without the
+ * setup wizard's question. Asked once, before the game starts, with "on" marked, and the answer is saved. Never in a replay or a test run, nor
+ * without a settings file. SDL's own message box knows no gamepad, so this is a screen of the game's window (ask.h). */
+static int g_terrain = -1;                   /* --terrain-masking / terrain-masking in f117a.ini: 1 realistic, 0 original; -1: never chosen */
+static int terrain_ask_wanted(const char *settings_path)
+{
+    if (g_terrain >= 0 || fixes_is_on("TERRAIN") || !settings_path[0]) return 0;
+    if (getenv("F117_ASK_SCRIPT")) return 1;                                         /* the test of the question itself */
+    const char *video = SDL_GetCurrentVideoDriver();
+    return !getenv("F117_HIDDEN_WINDOW") && !getenv("F117_SETTINGS_AUTOTEST") && !getenv("F117_SHOT_AUTOTEST") &&
+           video && strcmp(video, "dummy") && strcmp(video, "offscreen");            /* nobody would see it */
+}
+/* F117_ASK_SCRIPT (test): "Down,Return", "Move:X:Y", "Click:X:Y" in window pixels, "Shot:FILE.bmp", "Close"; one step a picture. */
+static void ask_script(SDL_Window *win, SDL_Renderer *ren, int step)
+{
+    const char *p = getenv("F117_ASK_SCRIPT");
+    for (; p && step > 0; step--) { p = strchr(p, ','); if (p) p++; }
+    if (!p || !*p) return;
+    char item[300]; snprintf(item, sizeof item, "%.*s", (int)strcspn(p, ","), p);
+    float x = 0, y = 0;
+    SDL_Event e; SDL_zero(e);
+    if (!strncmp(item, "Shot:", 5)) {
+        SDL_Surface *s = SDL_RenderReadPixels(ren, NULL);
+        if (s) { SDL_SaveBMP(s, item + 5); SDL_DestroySurface(s); }
+    } else if (sscanf(item, "Move:%f:%f", &x, &y) == 2 || sscanf(item, "Click:%f:%f", &x, &y) == 2) {
+        const int click = item[0] == 'C';
+        e.type = click ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_MOTION;
+        if (click) { e.button.windowID = SDL_GetWindowID(win); e.button.button = SDL_BUTTON_LEFT; e.button.down = true; e.button.x = x; e.button.y = y; }
+        else { e.motion.windowID = SDL_GetWindowID(win); e.motion.x = x; e.motion.y = y; }
+        SDL_PushEvent(&e);
+    } else if (!strcmp(item, "Close")) { e.type = SDL_EVENT_QUIT; SDL_PushEvent(&e); }
+    else if (item[0]) { e.type = SDL_EVENT_KEY_DOWN; e.key.windowID = SDL_GetWindowID(win); e.key.scancode = SDL_GetScancodeFromName(item); e.key.down = true; SDL_PushEvent(&e); }
+}
+/* 1 realistic, 0 original, -1 the window was closed. */
+static int terrain_ask(SDL_Window *win, SDL_Renderer *ren, SDL_Texture *tex, int aspect)
+{
+    static uint32_t px[ASK_W * ASK_H];
+    ask_state q = { "TERRAIN MASKING", TERRAIN_QUESTION, { "On: mountains hide you, and your targets", "Off: as in the original game" }, 0, 0 };
+    int closed = 0;
+    SDL_ShowCursor();
+    for (int picture = 0; !q.done && !closed; picture++) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            int gx, gy, key = 0;
+            switch (ev.type) {
+            case SDL_EVENT_QUIT: closed = 1; break;
+            case SDL_EVENT_JOYSTICK_ADDED: dev_open(ev.jdevice.which); break;
+            case SDL_EVENT_JOYSTICK_REMOVED: dev_close(ev.jdevice.which); break;
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN: key = couch_menu_scancode(ev.gbutton.button); break;
+            case SDL_EVENT_KEY_DOWN: if (!ev.key.repeat) key = ev.key.scancode == SDL_SCANCODE_KP_ENTER ? SDL_SCANCODE_RETURN : (int)ev.key.scancode; break;
+            case SDL_EVENT_MOUSE_MOTION:
+                window_to_guest(ren, aspect, ev.motion.x, ev.motion.y, &gx, &gy);
+                ask_point(&q, 2 * gx, 2 * gy, 0); break;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                window_to_guest(ren, aspect, ev.button.x, ev.button.y, &gx, &gy);
+                if (ev.button.button == SDL_BUTTON_LEFT) ask_point(&q, 2 * gx, 2 * gy, 1);
+                break;
+            default: break;
+            }
+            if (key == SDL_SCANCODE_UP) ask_press(&q, ASK_UP);
+            if (key == SDL_SCANCODE_DOWN) ask_press(&q, ASK_DOWN);
+            if (key == SDL_SCANCODE_RETURN) ask_press(&q, ASK_ACCEPT);
+        }
+        ask_render(&q, px);
+        const SDL_FRect dst = output_rect(ren, aspect);
+        SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
+        SDL_RenderClear(ren);
+        SDL_UpdateTexture(tex, NULL, px, ASK_W * 4);
+        SDL_RenderTexture(ren, tex, NULL, &dst);
+        vjoy_run((uint64_t)picture);
+        ask_script(win, ren, picture);
+        SDL_RenderPresent(ren);
+        SDL_Delay(10);
+    }
+    SDL_HideCursor();
+    fprintf(stderr, "[terrain-masking] asked: %s\n", closed ? "closed" : q.choice ? "original" : "realistic");
+    return closed ? -1 : q.choice == 0;
+}
+
+/* A save's fix set without terrain masking: that is a setting of its own and leaves nothing behind in a save. */
+static void without_terrain(char *ids)
+{
+    char *p = strstr(ids, "TERRAIN");
+    if (!p) return;
+    char *rest = p + strlen("TERRAIN");
+    if (*rest == ' ') rest++; else if (p > ids) p--;
+    memmove(p, rest, strlen(rest) + 1);
+}
+
 static void save_fixset_check(const char *save, SDL_Window *win)
 {
-    char path[760], cur[512], prev[512] = { 0 };
+    char path[760], cur[FIXES_TEXT], prev[FIXES_TEXT] = { 0 };
     size_t len = strlen(save);
     while (len && (save[len - 1] == '/' || save[len - 1] == '\\')) len--;   /* beside the folder, not in it */
     snprintf(path, sizeof path, "%.*s.fixset", (int)len, save);
     fixes_enabled(cur, sizeof cur);
+    without_terrain(cur);
     FILE *f = fopen(path, "rb");
     if (f) {
         const size_t n = fread(prev, 1, sizeof prev - 1, f);
@@ -2780,6 +2906,7 @@ static int restart_game(char **orig_argv, const char *extra1, const char *extra2
  * brings its own inputs; the typed keys are recorded like any other input. */
 static char g_setup_sound;                           /* the digit SETUP wants: '1' speaker, '2' AdLib, '3' Roland; 0 = ask */
 static int g_settings_child;
+static char g_script_shot[300];                      /* F117_SETTINGS_SCRIPT, Shot:FILE.bmp: save the window there before this picture is shown */
 
 static void setup_key(machine_t *m, uint64_t at, char key)
 {
@@ -2998,6 +3125,7 @@ static void draw_subtitle(uint32_t *px, const char *line) { if (g_sub_top) draw_
 static void draw_note(uint32_t *px, const char *line) { if (g_sub_top) draw_banner(px, line, 368, 1, 0); else draw_banner(px, line, 8, 0, 0); }
 
 /* The settings menu's fix picker: every fix with what it does and whether it is on in this run (fixes_list). */
+_Static_assert(SETTINGS_MAX_FIXES >= FIXES_MAX, "the menu must hold every fix");
 static void fill_fix_picker(settings_state *st)
 {
     FILE *f = tmpfile();
@@ -3008,7 +3136,7 @@ static void fill_fix_picker(settings_state *st)
     for (int i = 0; fgets(line, sizeof line, f) && i < SETTINGS_MAX_FIXES; i++) {
         char id[16] = "", state[8] = "";
         int used = 0;
-        if (sscanf(line, "%15s %7s %n", id, state, &used) < 2) { i--; continue; }
+        if (sscanf(line, "%15s %7s %n", id, state, &used) < 2 || !strcmp(id, "TERRAIN")) { i--; continue; }     /* it has a row of its own */
         char *what = line + used;
         what[strcspn(what, "\r\n")] = 0;
         settings_set_fix(st, i, id, what, !strcmp(state, "on"));
@@ -3021,7 +3149,7 @@ static void fill_fix_picker(settings_state *st)
 /* The picker closed with a change: write fixes = custom and the list of fixes that are on to the INI file. */
 static void write_custom_fixes(settings_state *st, const char *path)
 {
-    char list[600] = "";
+    char list[FIXES_TEXT] = "";
     for (int i = 0; i < st->pick_count; i++)
         if (st->pick_on[i]) {
             const size_t used = strlen(list);
@@ -3170,11 +3298,16 @@ static void runtime_log_open(int argc, char **argv)
 _Static_assert(COUCH_BTN_SOUTH == (int)SDL_GAMEPAD_BUTTON_SOUTH && COUCH_BTN_EAST == (int)SDL_GAMEPAD_BUTTON_EAST &&
                COUCH_BTN_BACK == (int)SDL_GAMEPAD_BUTTON_BACK && COUCH_BTN_START == (int)SDL_GAMEPAD_BUTTON_START &&
                COUCH_BTN_DPAD_UP == (int)SDL_GAMEPAD_BUTTON_DPAD_UP && COUCH_BTN_DPAD_DOWN == (int)SDL_GAMEPAD_BUTTON_DPAD_DOWN &&
+               COUCH_BTN_WEST == (int)SDL_GAMEPAD_BUTTON_WEST && COUCH_BTN_NORTH == (int)SDL_GAMEPAD_BUTTON_NORTH &&
+               COUCH_BTN_LEFT_SHOULDER == (int)SDL_GAMEPAD_BUTTON_LEFT_SHOULDER && COUCH_BTN_RIGHT_SHOULDER == (int)SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER &&
+               COUCH_BTN_RIGHT_STICK == (int)SDL_GAMEPAD_BUTTON_RIGHT_STICK &&
                COUCH_BTN_DPAD_LEFT == (int)SDL_GAMEPAD_BUTTON_DPAD_LEFT && COUCH_BTN_DPAD_RIGHT == (int)SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
                "couch.h button numbers are SDL's");
 _Static_assert(COUCH_SC_RETURN == (int)SDL_SCANCODE_RETURN && COUCH_SC_ESCAPE == (int)SDL_SCANCODE_ESCAPE && COUCH_SC_GRAVE == (int)SDL_SCANCODE_GRAVE &&
                COUCH_SC_UP == (int)SDL_SCANCODE_UP && COUCH_SC_DOWN == (int)SDL_SCANCODE_DOWN && COUCH_SC_LEFT == (int)SDL_SCANCODE_LEFT &&
-               COUCH_SC_RIGHT == (int)SDL_SCANCODE_RIGHT, "couch.h key numbers are SDL's");
+               COUCH_SC_MINUS == (int)SDL_SCANCODE_MINUS && COUCH_SC_EQUALS == (int)SDL_SCANCODE_EQUALS && COUCH_SC_F1 == (int)SDL_SCANCODE_F1 &&
+               COUCH_SC_PAGEUP == (int)SDL_SCANCODE_PAGEUP &&
+               COUCH_SC_PAGEDOWN == (int)SDL_SCANCODE_PAGEDOWN && COUCH_SC_RIGHT == (int)SDL_SCANCODE_RIGHT, "couch.h key numbers are SDL's");
 
 /* A key press and release for the app's own keyboard handling (the menu), as if typed. */
 static void push_host_key(SDL_Scancode sc)
@@ -3199,7 +3332,11 @@ static int couch_back_bound(void)
  * Returns 1 when the press was taken here. live: not a replay; menu_ok: the menu can open (a settings file, its texture). */
 static int couch_button(const settings_state *set, int button, int live, int menu_ok, int ref_open, int ref_wait)
 {
-    if (set->open || ref_open) {
+    if (manualview_is_open()) {                      /* the Manual tab: the shoulders turn pages, X and Y change the size */
+        const int sc = couch_manual_scancode(button);
+        if (sc) { push_host_key((SDL_Scancode)sc); return 1; }
+    }
+    if (set->open || ref_open || manualview_is_open()) {
         if (ref_wait || set->bind_target || set->text_edit >= 0) return 0;   /* waiting for a control, or typing */
         if (button == SDL_GAMEPAD_BUTTON_BACK && couch_back_toggles(couch_back_bound())) { push_host_key(SDL_SCANCODE_GRAVE); return 1; }
         const int sc = couch_menu_scancode(button);
@@ -3414,12 +3551,12 @@ int main(int argc, char **argv)
     }
     /* Normal play enables all fixes, including the timing/balance options.
      * Recorded sessions keep their
-     * recorded fix set (old logs without a fix header mean the original).
-     * Explicit --fix options can still add fixes to a diagnostic replay. */
-    int replay_requested = 0, fixes_custom = 0, cli_fix_flags = 0, replay_fixes_cli = 0;
+     * recorded fix set (old logs without a fix header mean the original),
+     * whatever the settings file says; --fix and --fixes on the command line
+     * can still add fixes to a diagnostic replay. */
+    int replay_requested = 0, fixes_custom = 0, replay_fixes_cli = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--replay")) replay_requested = 1;
-        if (!strcmp(argv[i], "--fix") || !strcmp(argv[i], "--fixes")) cli_fix_flags = 1;
         /* --replay-fixes cli: run the replay with the fixes the command line names, not the ones its log header records */
         if (!strcmp(argv[i], "--replay-fixes") && i + 1 < argc && !strcmp(argv[i + 1], "cli")) replay_fixes_cli = 1;
         /* --fixes custom (a Custom fix set): start from none, so the --fix IDs given add to nothing, wherever they
@@ -3590,7 +3727,7 @@ int main(int argc, char **argv)
                 if (k < 0) { fprintf(stderr, "--pad-keys takes button:key pairs, e.g. 2:G,3:Left Shift (SDL key names)\n"); return 2; }
                 g_npadkeys = 0;
                 for (int j = 0; j < k; j++) {
-                    const SDL_Scancode sc = SDL_GetScancodeFromName(names[j]);
+                    const SDL_Scancode sc = padkey_from_name(names[j]);
                     if (sc == SDL_SCANCODE_UNKNOWN) { fprintf(stderr, "--pad-keys: no key named %s\n", names[j]); return 2; }
                     g_padkeys[g_npadkeys].button = btn[j]; g_padkeys[g_npadkeys].key = sc; g_padkeys[g_npadkeys].held = 0; g_npadkeys++;
                 }
@@ -3604,6 +3741,7 @@ int main(int argc, char **argv)
             if (!joymap_set_option(&g_jm, a + 2, v)) { fprintf(stderr, "%s: not a valid value: %s (see docs/controllers.md)\n", a, v); return 2; }
             i++;
         }
+        else if (!strcmp(a, "--manual") && v) { g_manual_file = v; i++; }
         else if (!strcmp(a, "--screenshots") && v) { snprintf(g_pictures_dir, sizeof g_pictures_dir, "%s", v); i++; }
         else if (!strcmp(a, "--replay") && v) { replay = v; i++; }
         else if (!strcmp(a, "--watch") && v) { watch = v; i++; }
@@ -3690,7 +3828,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--fix") && v) {
             if (!strcmp(v, "none")) fixes_enable("all", 0);
             else if (!fixes_enable(v, 1)) { fprintf(stderr, "no fix %s (--list-fixes)\n", v); return 2; }
-            fix_choice=!strcmp(v,"none") ? "original" : !strcmp(v,"all") && strcmp(fix_choice,"custom") ? "recommended" : "custom";
+            if (strcmp(v, "TERRAIN")) fix_choice=!strcmp(v,"none") ? "original" : !strcmp(v,"all") && strcmp(fix_choice,"custom") ? "recommended" : "custom";
             i++;
         }
         else if (!strcmp(a, "--replay-fixes") && v) {
@@ -3739,6 +3877,10 @@ int main(int argc, char **argv)
             else if (!strcmp(v, "custom")) { /* the set the --fix options name, started from none above */ }
             else { fprintf(stderr, "--fixes takes original, recommended or custom\n"); return 2; }
             i++;
+        }
+        else if (!strcmp(a, "--terrain-masking") && v) {
+            if (strcmp(v, "original") && strcmp(v, "realistic")) { fprintf(stderr, "--terrain-masking takes original or realistic\n"); return 2; }
+            g_terrain = !strcmp(v, "realistic"); i++;
         }
         else if (!strcmp(a, "--pick-order") && v) {                     /* Remastered: exact (the game's order) or fast (radix sort of the far-scenery picks) */
             if (strcmp(v, "exact") && strcmp(v, "fast")) { fprintf(stderr, "--pick-order takes exact or fast\n"); return 2; }
@@ -3832,7 +3974,7 @@ int main(int argc, char **argv)
                 "             [--colourblind off|protanopia|deuteranopia|tritanopia] [--subtitles]\n"
 "             [--subtitle-size auto|normal] [--subtitle-position bottom|top] [--screenshot-note yes|no]\n"
 "             [--high-refresh off|auto|on] [--vsync yes|no] [--low-latency yes|no] [--screen-shake yes|no]\n"
-                "             [--screenshots DIR] [--mac-sounds DIR] [--music-source default|mac|dos] [--sound-source default|mac|dos] [--adlib-effects | --no-adlib-effects] [--cockpit-overlay | --no-cockpit-overlay]\n"
+                "             [--screenshots DIR] [--manual FILE.pdf] [--mac-sounds DIR] [--music-source default|mac|dos] [--sound-source default|mac|dos] [--adlib-effects | --no-adlib-effects] [--cockpit-overlay | --no-cockpit-overlay]\n"
                 "             [--remap A:B] [--pad-deadzone N] [--pad-fire1 N] [--pad-fire2 N] [--pad-invert-x Y|N] [--pad-invert-y Y|N] [--pad-keys B:KEY,...]\n"
                 "             [--joystick auto|yes|no] [--key-stick yes|no] [--look hold|latch] [--joy-stick-x|--joy-stick-y|--joy-throttle|--joy-fire1|--joy-fire2 CONTROL]\n"
                 "             [--joy-keys CONTROL:KEY|...] [--joy-switches CONTROL:gear|flaps|brakes|...] (docs/controllers.md)\n"
@@ -4069,12 +4211,14 @@ int main(int argc, char **argv)
             if (g_cockpit_tex) { SDL_DestroyTexture(g_cockpit_tex); g_cockpit_tex = NULL; }
     SDL_Quit(); return 2;
         }
-        char ids[256];
+        char ids[FIXES_TEXT];
         inputlog_read_fixes(replay, ids, sizeof ids);
+        /* what normal play and the settings file switched on is not part of a recorded flight (--watch, or --replay beside an f117a.ini) */
+        const int cli_fix_flags = cli_fixes(argc, argv);
         if (replay_fixes_cli) {
             fprintf(stderr, "replay fixes: the command line's set, not the log's (%s)\n", ids[0] ? ids : "none");
         } else {
-            char before[256], after[256];
+            char before[FIXES_TEXT], after[FIXES_TEXT];
             fixes_enabled(before, sizeof before);
             if (!fixes_enable_list(ids)) {
                 fprintf(stderr, "%s names an unknown fix: %s\n", replay, ids);
@@ -4170,7 +4314,15 @@ int main(int argc, char **argv)
      * replay (F117_SHOT_AUTOTEST) keeps the screenshots/<session>-clock<N>.bmp names it reads */
     if (replay && getenv("F117_SHOT_AUTOTEST")) g_shot_legacy = 1;
     if (!time_us) time_us = machine_local_time_us();
-    if (!replay) save_fixset_check(save, win);      /* a replay brings its recorded set */
+    if (!replay) {                                  /* a replay brings its recorded set, terrain masking included */
+        if (tex_menu && terrain_ask_wanted(settings_path)) {
+            g_terrain = terrain_ask(win, ren, tex_menu, aspect);
+            if (g_terrain < 0) { SDL_Quit(); return 0; }                  /* closed without an answer: asked again next time */
+            joy_save(settings_path, "terrain-masking", g_terrain ? "realistic" : "original");
+        }
+        if (g_terrain >= 0) fixes_enable("TERRAIN", g_terrain);
+        save_fixset_check(save, win);
+    }
     if (!replay && !pace_held_by_fixes()) {         /* R115: the era PC's pace, unless overridden */
         const char *t = getenv("F117R_TIMING");
         const int overridden = ips != MACHINE_APP_IPS || (t && *t);
@@ -4180,6 +4332,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "[era-pc] %s: %llu instructions a second\n", g_era_pc, (unsigned long long)ips);
         }
     }
+    hud_state_fixes(fixes_is_on("Q17"));       /* the state-driven HUD draws what the fixed game draws */
     if (!machine_boot(&H.m, H.mem, data, save, "F117.COM", ips, time_us, &hooks)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "F-117A", H.m.fault, win);
         return 1;
@@ -4243,7 +4396,7 @@ int main(int argc, char **argv)
             inputlog_header(H.record, ips, time_us);
             inputlog_cadence(H.record, sim_hz);
             inputlog_adlib_effects(H.record, g_adlib_effects > 0);
-            char ids[256];
+            char ids[FIXES_TEXT];
             fixes_enabled(ids, sizeof ids);
             inputlog_fixes(H.record, ids);
             H.m.on_input = on_input;
@@ -4255,7 +4408,7 @@ int main(int argc, char **argv)
         return 1;
     }
     /* Live input during a replay would make it a different session. */
-    const int live = player == NULL;
+    const int live = player == NULL, menu_live = live || getenv("F117_MENU_IN_REPLAY") != NULL;      /* diagnostic: the menu over a replayed flight, for a picture of it there */
     unsigned last_axis[2] = { 0x200, 0x200 }, last_buttons = 0x100;
     static uint32_t pixels[640 * 400];
     static int16_t abuf[AUDIO_RATE * 2];
@@ -4475,7 +4628,7 @@ int main(int argc, char **argv)
     uint64_t vt_ns = 0, vt_last = 0;                /* a replay's own clock, run at that speed */
     uint64_t seek_target = player && seek_secs > 0 ? (uint64_t)(seek_secs * (double)ips) : 0;   /* a replay runs flat out to here */
     int tabs_on = 0, esc_swallow = 0, switch_to_settings = 0;      /* the Esc menu: settings and keys as two tabs (a flight only: the original does nothing with Esc there) */
-    int running = 1, paused = 0, menu_paused = 0, diag_frame = 0, ref_open = 0, ref_page = 0, ref_cursor = -1, ref_wait = 0, ref_paused = 0, ref_frame = 0, sk_frame = 0;
+    int running = 1, paused = 0, menu_paused = 0, diag_frame = 0, ref_open = 0, ref_page = 0, ref_cursor = -1, ref_wait = 0, ref_paused = 0, man_paused = 0, ref_frame = 0, sk_frame = 0;
     int mouse_buttons = 0;
 
 #ifdef _WIN32
@@ -4498,14 +4651,16 @@ int main(int argc, char **argv)
             static int loaded, frame;
             if(!loaded) {loaded=1;const char *e=getenv("F117_SETTINGS_SCRIPT");if(e)script=next=SDL_strdup(e);}
             if(next && *next && ++frame>=5) {
-                char key[48];size_t len=strcspn(next,",");
-                if(len<sizeof key) {
+                char key[300];size_t len=strcspn(next,",");
+                if(len<sizeof key && !strncmp(next,"Shot:",5)) snprintf(g_script_shot,sizeof g_script_shot,"%.*s",(int)len-5,next+5);   /* the window as it is, menus and all: Shot:FILE.bmp */
+                else if(len<sizeof key) {
                     memcpy(key,next,len);key[len]=0;
                     SDL_Event e;SDL_zero(e);e.type=SDL_EVENT_KEY_DOWN;
                     if(!strcmp(key,"Open")) {e.key.scancode=SDL_SCANCODE_S;e.key.mod=(SDL_Keymod)(SDL_KMOD_CTRL|SDL_KMOD_ALT);}
                     else if(!strcmp(key,"OpenKeys")) {e.key.scancode=SDL_SCANCODE_K;e.key.mod=(SDL_Keymod)(SDL_KMOD_CTRL|SDL_KMOD_ALT);}
+                    else if(!strcmp(key,"Quit")) e.type=SDL_EVENT_QUIT;                      /* the window is closed */
                     else e.key.scancode=SDL_GetScancodeFromName(key);
-                    if(e.key.scancode!=SDL_SCANCODE_UNKNOWN)SDL_PushEvent(&e);
+                    if(e.type==SDL_EVENT_QUIT || e.key.scancode!=SDL_SCANCODE_UNKNOWN)SDL_PushEvent(&e);
                 }
                 next+=len;if(*next==',')++next;
             }
@@ -4527,19 +4682,19 @@ int main(int argc, char **argv)
             e.key.mod = k == 0 ? (SDL_Keymod)(SDL_KMOD_LCTRL | SDL_KMOD_LALT) : 0;
             SDL_PushEvent(&e);
         }
-        /* F117_ESC_AUTOTEST=1 (diagnostic, with F117_ESC_ANYWHERE=1): Esc, Tab, Tab, Esc one every 10 frames from frame 10, and a line of
+        /* F117_ESC_AUTOTEST=1 (diagnostic, with F117_ESC_ANYWHERE=1): Esc, Tab, Tab, Tab, Esc one every 10 frames from frame 10, and a line of
          * state after each ([esc] settings open, keys open, tab strip, paused). */
         {
             static int esc_frame;
             if (getenv("F117_ESC_AUTOTEST")) {
                 ++esc_frame;
-                if (esc_frame % 10 == 0 && esc_frame >= 10 && esc_frame <= 50) {
-                    static const SDL_Scancode seq[5] = { SDL_SCANCODE_GRAVE, SDL_SCANCODE_TAB, SDL_SCANCODE_TAB, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_ESCAPE };   /* the last Esc, with the menu closed, belongs to the game */
+                if (esc_frame % 10 == 0 && esc_frame >= 10 && esc_frame <= 60) {
+                    static const SDL_Scancode seq[6] = { SDL_SCANCODE_GRAVE, SDL_SCANCODE_TAB, SDL_SCANCODE_TAB, SDL_SCANCODE_TAB, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_ESCAPE };   /* the last Esc, with the menu closed, belongs to the game */
                     SDL_Event e; SDL_zero(e); e.type = SDL_EVENT_KEY_DOWN; e.key.scancode = seq[esc_frame / 10 - 1];
                     SDL_PushEvent(&e);
                 }
-                if (esc_frame % 10 == 5 && esc_frame <= 55)
-                    fprintf(stderr, "[esc] after key %d: settings %d, keys %d, strip %d, paused %d\n", esc_frame / 10, g_set.open, ref_open, tabs_on, paused);
+                if (esc_frame % 10 == 5 && esc_frame <= 65)
+                    fprintf(stderr, "[esc] after key %d: settings %d, keys %d, manual %d, strip %d, paused %d\n", esc_frame / 10, g_set.open, ref_open, manualview_is_open(), tabs_on, paused);
             }
         }
         /* F117_REF_AUTOTEST=1 (diagnostic): press Ctrl+Alt+K, then Right twice, so the key reference's third page is
@@ -4617,14 +4772,15 @@ int main(int argc, char **argv)
             case SDL_EVENT_KEY_DOWN: case SDL_EVENT_KEY_UP: {
                 const int down = ev.type == SDL_EVENT_KEY_DOWN;
                 const SDL_Keymod mod = ev.key.mod;
+                const int man_open = manualview_is_open();
                 /* Screenshots precede replay dispatch so both shortcuts work there too. */
-                if ((ev.key.scancode == SDL_SCANCODE_TAB && !g_set.open && !ref_open &&
+                if ((ev.key.scancode == SDL_SCANCODE_TAB && !g_set.open && !ref_open && !man_open &&
                      !(mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) ||
                     (ev.key.scancode == SDL_SCANCODE_C && (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_ALT))) {
                     if (down && !ev.key.repeat) ++g_shot_now;
                     break;
                 }
-                if (down && !live) {                        /* a replay: speed keys, and Ctrl+Alt+R to start it again */
+                if (down && !live && !man_open) {           /* a replay: speed keys, and Ctrl+Alt+R to start it again */
                     const SDL_Scancode rs = ev.key.scancode;
                     int changed = 1;
                     if (jump_typing) {                                   /* G, then the second to go to, then Enter (Esc gives up) */
@@ -4691,9 +4847,9 @@ int main(int argc, char **argv)
                     SDL_SetWindowFullscreen(win, fullscreen);
                     break;
                 }
-                if (down && (ev.key.scancode == SDL_SCANCODE_ESCAPE || ev.key.scancode == SDL_SCANCODE_GRAVE) && (g_set.open || ref_open)) esc_swallow = 1;   /* an Esc the menu takes is not the game's */
+                if (down && (ev.key.scancode == SDL_SCANCODE_ESCAPE || ev.key.scancode == SDL_SCANCODE_GRAVE) && (g_set.open || ref_open || man_open)) esc_swallow = 1;   /* an Esc the menu takes is not the game's */
                 if (!down && (ev.key.scancode == SDL_SCANCODE_ESCAPE || ev.key.scancode == SDL_SCANCODE_GRAVE) && esc_swallow) { esc_swallow = 0; break; }   /* the key-up of the Esc that opened or closed the menu */
-                if (down && ev.key.scancode == SDL_SCANCODE_GRAVE && tabs_on && (g_set.open || ref_open) && !(mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) {
+                if (down && ev.key.scancode == SDL_SCANCODE_GRAVE && (man_open || (tabs_on && (g_set.open || ref_open))) && !(mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) {
                     SDL_Event back; SDL_zero(back); back.type = SDL_EVENT_KEY_DOWN; back.key.scancode = SDL_SCANCODE_ESCAPE;   /* the ` key closes the menu as Esc does (one level back) */
                     SDL_PushEvent(&back);
                     break;
@@ -4701,10 +4857,10 @@ int main(int argc, char **argv)
                 /* The ` (tilde) key opens the menu, in a mission and in the front-end screens alike. Esc is NOT taken while the menu is closed: the game uses it (it cancels the flight's
                  * Alt+Q quit dialog, tested with the quit route: Alt+Q, Esc, Y does not exit), PLAYER skips its title animation with it and
                  * START's text entry cancels on it. In the menu itself Esc closes or backs out, as before. */
-                if (down && ev.key.scancode == SDL_SCANCODE_GRAVE && live && settings_path[0] && !g_set.open && !ref_open && tex_menu && !(mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) {
+                if (down && ev.key.scancode == SDL_SCANCODE_GRAVE && menu_live && settings_path[0] && !g_set.open && !ref_open && !man_open && tex_menu && !(mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT))) {
                     tabs_on = 1; switch_to_settings = 1; esc_swallow = 1;                   /* ` in flight: the menu, on its Settings tab */
                 }
-                if (down && tabs_on && ev.key.scancode == SDL_SCANCODE_TAB) {              /* Tab: the other tab (not from inside a sub-screen) */
+                if (down && tabs_on && ev.key.scancode == SDL_SCANCODE_TAB && !ev.key.repeat && !(man_open && g_set.open)) {      /* Tab: the next tab (not from inside a sub-screen) */
                     if (g_set.open && g_set.page==SETTINGS_MAIN && !g_set.picker && !g_set.flight_picker && !g_set.text_picker && !g_set.sm.open && !g_set.bind_target) {
                         settings_key_event(&g_set, SKEY_ESC);                              /* close Settings without saving, keep the pause */
                         SDL_StopTextInput(win);
@@ -4714,13 +4870,18 @@ int main(int argc, char **argv)
                     } else if (ref_open) {
                         ref_open = 0;
                         if (ref_paused) { paused_ns += SDL_GetTicksNS() - pause_began; paused = 0; ref_paused = 0; }
+                        manualview_open(g_manual_file, data);
+                        if (!paused) { paused = 1; pause_began = SDL_GetTicksNS(); man_paused = 1; }
+                    } else if (man_open) {
+                        manualview_close();
+                        if (man_paused) { paused_ns += SDL_GetTicksNS() - pause_began; paused = 0; man_paused = 0; }
                         switch_to_settings = 1;
                     }
                     if (!switch_to_settings) break;
                 }
                 if ((down && (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_ALT) && ev.key.scancode == SDL_SCANCODE_S &&
-                    live && settings_path[0] && !g_set.open && !ref_open && tex_menu) ||
-                    (switch_to_settings && live && settings_path[0] && !g_set.open && !ref_open && tex_menu)) {
+                    menu_live && settings_path[0] && !g_set.open && !ref_open && !man_open && tex_menu) ||
+                    (switch_to_settings && menu_live && settings_path[0] && !g_set.open && !ref_open && !manualview_is_open() && tex_menu)) {      /* not man_open: Tab has just closed it */
                     switch_to_settings = 0;
                     char *text = config_read_file(settings_path);          /* NULL if the file is not there yet */
                     settings_load(&g_set, text);
@@ -4746,6 +4907,7 @@ int main(int argc, char **argv)
                         }
                         settings_mark_saved(&g_set, "presentation", g_remaster ? "remastered" : g_replay == 2 ? "enhanced" : "original");
                         settings_mark_saved(&g_set,"fixes",fix_choice);
+                        settings_mark_saved(&g_set, "terrain-masking", fixes_is_on("TERRAIN") ? "realistic" : "original");
                         if (g_era_pc) settings_mark_saved(&g_set, "era-pc", g_era_pc);
                         if (g_replay == 2 || g_remaster) {
                             snprintf(b, sizeof b, "%d", g_scale);
@@ -4837,11 +4999,18 @@ int main(int argc, char **argv)
                     break;
                 }
                 if (down && (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_ALT) && ev.key.scancode == SDL_SCANCODE_K &&
-                    live && !g_set.open && tex_menu) {              /* the on-screen key reference */
+                    live && !g_set.open && !man_open && tex_menu) {              /* the on-screen key reference */
                     ref_open = !ref_open;
                     ref_page = 0; ref_cursor = keyref_first(0); ref_wait = 0;
                     if (ref_open && !paused) { paused = 1; pause_began = SDL_GetTicksNS(); ref_paused = 1; }
                     else if (!ref_open && ref_paused) { paused_ns += SDL_GetTicksNS() - pause_began; paused = 0; ref_paused = 0; }
+                    break;
+                }
+                if (man_open) {                                     /* the manual has the keyboard; over the settings, Tab and Esc go back to them */
+                    if (down && (ev.key.scancode == SDL_SCANCODE_TAB ? g_set.open && !ev.key.repeat : manualview_key(&ev.key))) {
+                        manualview_close();
+                        if (man_paused) { paused_ns += SDL_GetTicksNS() - pause_began; paused = 0; man_paused = 0; }
+                    }
                     break;
                 }
                 if (ref_open) {                                     /* the reference has the keyboard: the Keys tab, which also remaps */
@@ -4911,6 +5080,7 @@ int main(int argc, char **argv)
                             char *clip = SDL_GetClipboardText();
                             if (clip) { settings_text_input(&g_set, clip); SDL_free(clip); }
                         } else if (k >= 0) settings_key_event(&g_set, (settings_key)k);
+                        if (g_set.manual_now) { g_set.manual_now = 0; manualview_open(g_manual_file, data); }      /* Game manual...: over the menu, which keeps the pause */
                         if (g_set.picks_changed && !g_set.picker) { g_set.picks_changed = 0; write_custom_fixes(&g_set, settings_path); }
                         if (g_set.changed_live) {
                             g_set.changed_live = 0;
@@ -5048,7 +5218,11 @@ int main(int argc, char **argv)
             case SDL_EVENT_TEXT_INPUT:                  /* typed text for the Folders screen */
                 if (g_set.open && g_set.text_picker && g_set.text_edit >= 0) settings_text_input(&g_set, ev.text.text);
                 break;
+            case SDL_EVENT_MOUSE_WHEEL:
+                if (manualview_is_open()) manualview_mouse(ren, &ev);
+                break;
             case SDL_EVENT_MOUSE_MOTION: {
+                if (manualview_is_open()) { manualview_mouse(ren, &ev); break; }
                 if (!live) break;
                 int gx, gy;
                 window_to_guest(ren, aspect, ev.motion.x, ev.motion.y, &gx, &gy);
@@ -5057,6 +5231,7 @@ int main(int argc, char **argv)
                 break;
             }
             case SDL_EVENT_MOUSE_BUTTON_DOWN: case SDL_EVENT_MOUSE_BUTTON_UP: {
+                if (manualview_is_open()) { manualview_mouse(ren, &ev); break; }
                 if (!live) break;
                 int bit = ev.button.button == SDL_BUTTON_LEFT ? 1 : ev.button.button == SDL_BUTTON_RIGHT ? 2 : 0;
                 if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN) mouse_buttons |= bit; else mouse_buttons &= ~bit;
@@ -5101,7 +5276,7 @@ int main(int argc, char **argv)
                 g_setup_hide = 0;
                 fprintf(stderr, "[setup] still running after 5 s: showing it\n");
             }
-            hotas_tick(now_ns, feed && !paused && !g_set.open && !ref_open);
+            hotas_tick(now_ns, feed && !paused && !g_set.open && !ref_open && !manualview_is_open());
             /* The analog stick on the game port: axes 0..255, buttons (controls.h: dead zone, inversion, fire buttons;
              * joymap.h: other axes and buttons, the keyboard on the stick). */
             if (feed && H.m.cpu.icount > g_calib_until) {         /* buttons that act as keys work with the game's joystick on or off */
@@ -5465,7 +5640,9 @@ int main(int argc, char **argv)
         if (g_replay == 2) {
             present_capture(&H.m, &H.frame);
             hud_overlay_note_palette(H.frame.dac);
-            flight_clear = g_hook_flight && present_graphics_cleared(&H.frame);
+            /* Not only while VGAME runs: only a flight makes a finer picture, and the last one can be finished a moment after
+             * the debriefing program has been loaded (R127: one picture of the old view in the black after a crash). */
+            flight_clear = present_graphics_cleared(&H.frame);
             if (g_pwx.thread) {
                 /* The machine as it stands now: the next plan and its palette come from this, not from the
                  * frame shown below, which carries the previous plan's picture and palette (handing that on
@@ -6236,8 +6413,9 @@ int main(int argc, char **argv)
         }
         if (wide && g_cockpit_overlay && g_wide_cockpit && g_cockpit_tex)
             SDL_RenderTexture(ren, g_cockpit_tex, NULL, &dstv);
-        if (!g_set.open && !ref_open) tabs_on = 0;
-        if (g_set.open && tex_menu) {
+        const int man_shown = manualview_is_open();
+        if (!g_set.open && !ref_open && !man_shown) tabs_on = 0;
+        if (g_set.open && tex_menu && !man_shown) {
             memset(menu_pixels, 0, sizeof menu_pixels);
             settings_render(&g_set, menu_pixels, 640, 400);
             if (tabs_on) keyref_tabs(0, menu_pixels, 640, 400);
@@ -6262,7 +6440,7 @@ int main(int argc, char **argv)
             SDL_UpdateTexture(tex_menu, NULL, menu_pixels, 640 * 4);
             SDL_RenderTexture(ren, tex_menu, NULL, &dst);
         }
-        if ((g_sub.ready || g_subtitles) && !g_set.open && !ref_open && tex_menu) {      /* the radio call as text */
+        if ((g_sub.ready || g_subtitles) && !g_set.open && !ref_open && !man_shown && tex_menu) {      /* the radio call as text */
             const char *line = sub_text(&g_sub, (unsigned long)SDL_GetTicks());
             if (line) {
                 memset(menu_pixels, 0, sizeof menu_pixels);
@@ -6327,7 +6505,8 @@ int main(int argc, char **argv)
             SDL_UpdateTexture(tex_menu, NULL, menu_pixels, 640 * 4);
             SDL_RenderTexture(ren, tex_menu, NULL, &dst);
         }
-        if (live && g_setup_running && !g_setup_hide && tex_menu && g_ndev > 0 && g_dev[0].pad) {   /* SETUP's questions from the couch (couch.h) */
+        if (man_shown && tex_menu) manualview_draw(ren, tex_menu, menu_pixels, &dst, tabs_on);
+        if (live && g_setup_running && !g_setup_hide && tex_menu && !man_shown && g_ndev > 0 && g_dev[0].pad) {   /* SETUP's questions from the couch (couch.h) */
             memset(menu_pixels, 0, sizeof menu_pixels);
             draw_note(menu_pixels, couch_setup_hint(g_setup_yn));
             SDL_UpdateTexture(tex_menu, NULL, menu_pixels, 640 * 4);
@@ -6345,6 +6524,7 @@ int main(int argc, char **argv)
         const uint64_t lt_pr0 = SDL_GetTicksNS();
         g_cost_ns = lt_pr0 - g_iter_ns;                         /* everything this iteration did before presenting: the machine, the picture, the upload */
         const uint64_t wm_cyc = work_meter_on && got ? thread_cycles() - g_iter_cyc : 0;
+        if (g_script_shot[0]) { SDL_Surface *sf = SDL_RenderReadPixels(ren, NULL); if (sf) { SDL_SaveBMP(sf, g_script_shot); SDL_DestroySurface(sf); } g_script_shot[0] = 0; }
         SDL_RenderPresent(ren);
         returned_ns = SDL_GetTicksNS();
         present_ns = returned_ns - lt_pr0;
@@ -6566,6 +6746,7 @@ int main(int argc, char **argv)
     if (g_rashader) { rashader_close(g_rashader); g_rashader = NULL; }
     shot_finish(1);
     shadermenu_free(&g_set.sm);
+    manualview_quit();
     if (g_crt_gpu_state) { SDL_DestroyGPURenderState(g_crt_gpu_state); g_crt_gpu_state = NULL; }
     if (g_crt_gpu_shader && g_crt_gpu_dev) { SDL_ReleaseGPUShader(g_crt_gpu_dev, g_crt_gpu_shader); g_crt_gpu_shader = NULL; }
     if(getenv("F117_SETTINGS_TRACE"))fprintf(stderr,"[settings-exit] child=%d rc=%d\n",g_settings_child,H.audio_failed ? 1 : 0);

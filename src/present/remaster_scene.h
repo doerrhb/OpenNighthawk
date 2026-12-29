@@ -45,6 +45,7 @@ typedef struct {
     uint8_t terrain;                        /* placed by the terrain walk, so its world geometry is stationary */
     uint8_t projectile;                     /* the game's projectile slot plus one, or zero */
     uint8_t alpha;                          /* a stipple fill's opacity in 255ths (R113 true blend); 0: the original's half, exactly as before */
+    uint8_t plate;                          /* a flat part drawn from both sides (a fin, a wing, a wheel, a gear door): the model has the same place filled facing the other way, so seen edge on it has no thickness at all (R132) */
 } remaster_prim;
 
 /* R106. FE6F cuts water into the land ramp. Extending that cut beyond
@@ -69,6 +70,7 @@ extern F117_TLS unsigned remaster_scene_dropped[3];   /* counters, for diagnosti
 remaster_prim *remaster_prim_realloc(remaster_prim *p, size_t count);
 void remaster_prim_free(remaster_prim *p);
 void remaster_frame_clear(remaster_frame *f);
+int remaster_frame_room(remaster_frame *f, size_t more);   /* room for this many more primitives; 0: no memory */
 void remaster_frame_free(remaster_frame *f);
 
 typedef struct remaster_scene remaster_scene;
@@ -94,9 +96,9 @@ void remaster_scene_lod_shift(unsigned bits);
 void remaster_scene_set_morph(double gear, double bay);
 void remaster_scene_set_full_detail(int on);     /* Model detail: 1 Full (default, every model at its finest version), 0 Original (by distance) */
 int remaster_scene_add(remaster_scene *s, const uint8_t *mem, size_t mem_size, uint16_t ds, uint16_t bank_segment,
-                       uint16_t model, const int16_t position[3], remaster_frame *f);
+                       uint16_t model, const int16_t position[3], int16_t eye_height, remaster_frame *f);
 /* The same with the pose segment and the bank page given as pointers (a helper thread's private copy of the pose segment: SCENE_SEGMENT bytes), and the object number taken from the scene. */
-int remaster_scene_add_at(remaster_scene *s, const uint8_t *dsp, const uint8_t *bank, uint16_t model, const int16_t position[3], remaster_frame *f);
+int remaster_scene_add_at(remaster_scene *s, const uint8_t *dsp, const uint8_t *bank, uint16_t model, const int16_t position[3], int16_t eye_height, remaster_frame *f);
 /* The next object number of this scene (what an add takes), for objects built on another scene and merged in order. */
 uint32_t remaster_scene_next_serial(remaster_scene *s);
 

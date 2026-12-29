@@ -185,6 +185,7 @@ struct remaster_live {
     double pending_inv_depth;
     double pending_camera_offset[3];
     int pending_shrink;                       /* the bits (2 per ring) by which the object is drawn at a coarser scale than its own ring: its vertices shrink by that much about its origin */
+    int pending_found;                        /* the pending request's placement was remembered (else its distance is only the default) */
     int pending_terrain;                      /* the pending request was placed by the terrain walker: its pose may become a template */
     unsigned pending_projectile;
     int pending_air, pending_air_id, pending_air_unit;   /* R102: the aircraft's depth, held dot and unit when this is an aircraft's model (rerun_air_hold_take), else 0 */
@@ -2044,6 +2045,351 @@ static void finish_model(remaster_scene *sc, remaster_frame *f, size_t first, in
     }
 }
 
+/* R131: a line of a model that a later face of the same model covers. The original paints a model's faces and lines in order, so a face painted after a line hides it
+ * where they overlap (the F-117's rear edge behind its near tail fin). The compositors let a line show over its own object's faces within 1% of the distance (3% on the
+ * hardware path), which is more than a jet's own depth in the outside views, so the covered part is taken off here, once, for every path: where a later face of the same
+ * model lies over the line and is nearer by more than a hundredth of a percent. What stays visible is one line or several; an end cut by a face stops half a game pixel
+ * before it, as the pen's square end reaches that far. F117_LINE_COVER=0 turns it off, F117_LINE_COVER_LOG=1 prints what is cut. */
+enum { COVER_MAX = 12 };
+
+/* the part of the line a + s * d (game pixels, 1/z) that face p covers: 1 with its ends in out, 0 for none */
+static int line_covered_by(const remaster_prim *p, double ax, double ay, double az, double dx, double dy, double dz, double out[2])
+{
+    double px[REMASTER_PRIM_VERTICES], py[REMASTER_PRIM_VERTICES], pz[REMASTER_PRIM_VERTICES], area = 0.0;
+    for (int v = 0; v < p->n; v++) {
+        if (p->v[v].z <= 0x10000) return 0;
+        px[v] = 256.0 * p->v[v].x / p->v[v].z; py[v] = 256.0 * p->v[v].y / p->v[v].z; pz[v] = 1.0 / p->v[v].z;
+    }
+    for (int v = 0; v < p->n; v++) { const int w = v + 1 < p->n ? v + 1 : 0; area += px[v] * py[w] - px[w] * py[v]; }
+    if (fabs(area) < 0.02) return 0;                                                      /* seen edge on */
+    const double sign = area > 0.0 ? 1.0 : -1.0;
+    double s0 = 0.0, s1 = 1.0;
+    for (int v = 0; v < p->n; v++) {
+        const int w = v + 1 < p->n ? v + 1 : 0;
+        const double ex = px[w] - px[v], ey = py[w] - py[v], len = sqrt(ex * ex + ey * ey);
+        if (len < 1e-9) continue;
+        const double inside = sign * (ex * (ay - py[v]) - ey * (ax - px[v])) / len, step = sign * (ex * dy - ey * dx) / len;      /* game pixels, positive inside */
+        if (fabs(step) < 1e-9) { if (inside <= 0.01) return 0; continue; }                /* along the face's edge: not covered */
+        const double cross = -inside / step;
+        if (step > 0.0) { if (cross > s0) s0 = cross; } else if (cross < s1) s1 = cross;
+    }
+    if (s0 >= s1) return 0;
+    int c = 1; double best = 0.0;                                                         /* the face's plane from its widest triangle: 1/z is linear on the screen */
+    for (int v = 1; v + 1 < p->n; v++) {
+        const double t = fabs((px[v] - px[0]) * (py[v + 1] - py[0]) - (px[v + 1] - px[0]) * (py[v] - py[0]));
+        if (t > best) { best = t; c = v; }
+    }
+    if (best < 0.02) return 0;
+    const double x1 = px[c] - px[0], y1 = py[c] - py[0], z1 = pz[c] - pz[0], x2 = px[c + 1] - px[0], y2 = py[c + 1] - py[0], z2 = pz[c + 1] - pz[0];
+    const double det = x1 * y2 - x2 * y1, gx = (z1 * y2 - z2 * y1) / det, gy = (x1 * z2 - x2 * z1) / det;
+    const double over = pz[0] + gx * (ax - px[0]) + gy * (ay - py[0]) - az * 1.0001, slope = gx * dx + gy * dy - dz * 1.0001;      /* positive: the face is nearer */
+    if (over + slope * s0 <= 0.0 && over + slope * s1 <= 0.0) return 0;
+    if (over + slope * s0 < 0.0) s0 = -over / slope; else if (over + slope * s1 < 0.0) s1 = -over / slope;
+    out[0] = s0; out[1] = s1;
+    return s1 > s0;
+}
+
+static void cut_covered_lines(remaster_frame *f, size_t first)
+{
+    static int on = -1, log_on;
+    if (on < 0) { const char *e = getenv("F117_LINE_COVER"); on = !(e && atoi(e) == 0); log_on = getenv("F117_LINE_COVER_LOG") != NULL; }
+    if (!on) return;
+    for (size_t i = first; i < f->n; i++) {
+        const remaster_prim line = f->prim[i];
+        if (line.kind != SCENE_LINES || line.n != 2 || line.v[0].z <= 0x10000 || line.v[1].z <= 0x10000) continue;
+        const double ax = 256.0 * line.v[0].x / line.v[0].z, ay = 256.0 * line.v[0].y / line.v[0].z, az = 1.0 / line.v[0].z;
+        const double dx = 256.0 * line.v[1].x / line.v[1].z - ax, dy = 256.0 * line.v[1].y / line.v[1].z - ay, dz = 1.0 / line.v[1].z - az, length = sqrt(dx * dx + dy * dy);
+        if (length < 0.01) continue;                                                      /* a light: its own rule (point_behind_own_surface) */
+        double cover[COVER_MAX][2]; int nc = 0;                                           /* the covered parts, in order, apart from one another */
+        for (size_t k = i + 1; k < f->n && nc < COVER_MAX; k++) {
+            const remaster_prim *p = &f->prim[k];
+            unsigned idx = 0; double part[2];
+            if (p->kind != SCENE_POLYGON || p->n < 3 || p->owner >> 12 != line.owner >> 12) continue;
+            if (word_style(p->colour_word, p->darken, &idx) >= 1) continue;               /* a see-through fill covers nothing */
+            if (!line_covered_by(p, ax, ay, az, dx, dy, dz, part)) continue;
+            int at = 0;
+            while (at < nc && cover[at][1] < part[0] - 1e-6) at++;
+            int last = at;
+            while (last < nc && cover[last][0] <= part[1] + 1e-6) {
+                if (cover[last][0] < part[0]) part[0] = cover[last][0];
+                if (cover[last][1] > part[1]) part[1] = cover[last][1];
+                last++;
+            }
+            memmove(&cover[at + 1], &cover[last], (size_t)(nc - last) * sizeof cover[0]);
+            memcpy(cover[at], part, sizeof part);
+            nc += 1 - (last - at);
+        }
+        if (!nc) continue;
+        double keep[COVER_MAX + 1][2]; int nk = 0;
+        const double pen = 0.5 / length;
+        double from = 0.0;
+        for (int c = 0; c <= nc; c++) {
+            const double lo = c ? from + pen : 0.0, hi = c < nc ? cover[c][0] - pen : 1.0;
+            if (hi - lo > 1e-6) { keep[nk][0] = lo; keep[nk][1] = hi; nk++; }
+            if (c < nc) from = cover[c][1];
+        }
+        if (log_on)
+            fprintf(stderr, "[line-cover] model %u line %03X inv %g length %.1f covered in %d from %.3f to %.3f, %d left\n", (unsigned)line.model, (unsigned)(line.owner & 0xFFFu), line.inv_depth_scale, length, nc, cover[0][0], cover[nc - 1][1], nk);
+        if (!remaster_frame_room(f, (size_t)nk)) continue;                                /* no memory for the pieces: leave the line whole */
+        memmove(&f->prim[i + (size_t)nk], &f->prim[i + 1], (f->n - i - 1) * sizeof *f->prim);
+        f->n = f->n - 1 + (size_t)nk;
+        for (int k = 0; k < nk; k++) {
+            remaster_prim *q = &f->prim[i + (size_t)k];
+            *q = line;
+            for (int v = 0; v < 2; v++) {
+                const double s = keep[k][v], z = 1.0 / (az + dz * s);
+                if (s == (double)v) continue;                                             /* this end is the line's own */
+                q->v[v].x = (int32_t)llround((ax + dx * s) * z / 256.0);
+                q->v[v].y = (int32_t)llround((ay + dy * s) * z / 256.0);
+                q->v[v].z = (int32_t)llround(z);
+            }
+        }
+        i += (size_t)nk; i--;                                                             /* past the pieces (back one when none is left) */
+    }
+}
+
+/* R132: a flat part of an aircraft or a weapon seen edge on. The original fills a face with both its edges included, so a wheel, a tail fin or a wing is at least one
+ * of its pixels thick from any side; drawn at its true thickness it shrinks to nothing, and a jet seen from behind lost its wheels and, farther off, its wings. Such
+ * a face (remaster_prim.plate) gets a strip along its length, as thick as the original's pixel. The strip thins out as the face turns towards the camera, as it goes
+ * from one pixel to two and, for a face shorter than two pixels, down to none at half a pixel, so that nothing appears at once. The strip is as far as the face's farthest
+ * corner, so that the rest of the model shows over it, and it is open where one of the model's lights stands: a light is hidden when its middle is behind its own
+ * model, and a wing's edge must not hide the light on the wing. Such a light is also brought forward to the
+ * wing's nearest corner: edge on, the wing's own depth changes too much within a pixel to say whether the light is behind it. There is no strip where the face
+ * only closes something solid (solid_gaps). F117_THIN_FACES=0 turns it off. */
+typedef struct { double x[REMASTER_PRIM_VERTICES], y[REMASTER_PRIM_VERTICES], length, ux, uy, low, high; int a; } flat_face;
+
+static int measure_face(const remaster_prim *p, flat_face *m)      /* on the screen, in game pixels: its longest line, from corner a along (ux, uy), and how far it reaches to both sides */
+{
+    int b = 0;
+    m->a = 0; m->length = 0.0; m->low = m->high = 0.0;
+    for (int v = 0; v < p->n; v++) {
+        if (p->v[v].z <= 0x10000) return 0;
+        m->x[v] = 256.0 * p->v[v].x / p->v[v].z; m->y[v] = 256.0 * p->v[v].y / p->v[v].z;
+    }
+    for (int v = 0; v < p->n; v++) for (int w = v + 1; w < p->n; w++) {
+        const double d = (m->x[w] - m->x[v]) * (m->x[w] - m->x[v]) + (m->y[w] - m->y[v]) * (m->y[w] - m->y[v]);
+        if (d > m->length) { m->length = d; m->a = v; b = w; }
+    }
+    if (m->length < 1e-6) return 0;
+    m->length = sqrt(m->length);
+    m->ux = (m->x[b] - m->x[m->a]) / m->length; m->uy = (m->y[b] - m->y[m->a]) / m->length;
+    for (int v = 0; v < p->n; v++) {
+        const double across = (m->y[v] - m->y[m->a]) * m->ux - (m->x[v] - m->x[m->a]) * m->uy;
+        if (across < m->low) m->low = across;
+        if (across > m->high) m->high = across;
+    }
+    return 1;
+}
+
+static double face_turn(const remaster_prim *p)                    /* the cosine between the face's normal and the line to it: 0 edge on, 1 square to the camera */
+{
+    double n[3] = { 0, 0, 0 }, c[3] = { 0, 0, 0 };
+    for (int v = 0; v < p->n; v++) {
+        const remaster_v3 *q = &p->v[v], *r = &p->v[v + 1 < p->n ? v + 1 : 0], *o = &p->v[0];
+        const double x1 = (double)q->x - o->x, y1 = (double)q->y - o->y, z1 = (double)q->z - o->z, x2 = (double)r->x - o->x, y2 = (double)r->y - o->y, z2 = (double)r->z - o->z;
+        n[0] += y1 * z2 - z1 * y2; n[1] += z1 * x2 - x1 * z2; n[2] += x1 * y2 - y1 * x2;
+        c[0] += q->x; c[1] += q->y; c[2] += q->z;
+    }
+    const double d = sqrt((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]) * (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]));
+    return d > 0.0 ? fabs(n[0] * c[0] + n[1] * c[1] + n[2] * c[2]) / d : 1.0;
+}
+
+static int cmp_double(const void *a, const void *b) { const double x = *(const double *)a, y = *(const double *)b; return x < y ? -1 : x > y; }
+
+typedef struct { double at[32][2]; int n; } strip_gaps;              /* the parts of a strip that are left open, in game pixels along it */
+
+static void add_gap(strip_gaps *g, double lo, double hi)
+{
+    if (hi > lo && g->n < (int)(sizeof g->at / sizeof g->at[0])) { g->at[g->n][0] = lo; g->at[g->n][1] = hi; g->n++; }
+}
+
+/* The face lies in the plane of q, another face of its model; with `inside` set it must also lie within q. The corners are rounded, so q's size decides how near is near. */
+static int in_plane_of(const remaster_prim *q, const remaster_prim *face, int inside)
+{
+    double n[3] = { 0, 0, 0 }, size = 0.0;
+    const remaster_v3 *o = &q->v[0];
+    for (int v = 1; v + 1 < q->n; v++) {
+        const remaster_v3 *a = &q->v[v], *b = &q->v[v + 1];
+        const double x1 = (double)a->x - o->x, y1 = (double)a->y - o->y, z1 = (double)a->z - o->z, x2 = (double)b->x - o->x, y2 = (double)b->y - o->y, z2 = (double)b->z - o->z;
+        n[0] += y1 * z2 - z1 * y2; n[1] += z1 * x2 - x1 * z2; n[2] += x1 * y2 - y1 * x2;
+        size = fmax(size, sqrt(x1 * x1 + y1 * y1 + z1 * z1));
+    }
+    const double area = sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), slack = size * 0.01;
+    if (area <= 0.0) return 0;
+    for (int c = 0; c < face->n; c++) {
+        const remaster_v3 *p = &face->v[c];
+        if (fabs(n[0] * ((double)p->x - o->x) + n[1] * ((double)p->y - o->y) + n[2] * ((double)p->z - o->z)) > slack * area) return 0;
+        for (int v = 0; v < q->n && inside; v++) {
+            const remaster_v3 *a = &q->v[v], *b = &q->v[v + 1 < q->n ? v + 1 : 0];
+            const double ex = (double)b->x - a->x, ey = (double)b->y - a->y, ez = (double)b->z - a->z, px = (double)p->x - a->x, py = (double)p->y - a->y, pz = (double)p->z - a->z;
+            if (n[0] * (ey * pz - ez * py) + n[1] * (ez * px - ex * pz) + n[2] * (ex * py - ey * px) < -slack * area * sqrt(ex * ex + ey * ey + ez * ez)) return 0;
+        }
+    }
+    return 1;
+}
+
+/* The face is painted over completely: a later one in the same plane reaches past all its corners, as the right wing does over its aileron without D191. The one on top has the strip. */
+static int painted_over(const remaster_frame *f, size_t end, size_t self, const remaster_prim *face)
+{
+    for (size_t k = self + 1; k < end; k++) {
+        const remaster_prim *q = &f->prim[k];
+        unsigned idx = 0;
+        if (q->plate && q->kind == SCENE_POLYGON && q->n >= 3 && q->model == face->model && word_style(q->colour_word, q->darken, &idx) < 1 && in_plane_of(q, face, 1)) return 1;
+    }
+    return 0;
+}
+
+/* Where the face (measured in m, its corners `along` the strip) only closes something solid, as the belly's sheet does under the sides: a face that is no plate, or a
+ * plate in the same plane that is wide enough to be seen (the wing beside its narrow rear edge), goes on from the strip, above or below it, and the plate stands out from it towards the camera by less than two game pixels. A strip there would be a dark band round the body. */
+static void solid_gaps(const remaster_frame *f, size_t first, size_t end, size_t self, const remaster_prim *face, const flat_face *m, const double *along, strip_gaps *g)
+{
+    const double mid = (m->low + m->high) * 0.5, reach = (m->high - m->low) * 0.5 + 0.3;
+    flat_face other;
+    for (int v = 0; v < face->n; v++) {
+        const int w = v + 1 < face->n ? v + 1 : 0;
+        const double length = along[w] - along[v];
+        if (fabs(length) < 1e-3) continue;
+        const double z0 = 1.0 / face->v[v].z, z1 = 1.0 / face->v[w].z, half = (along[v] + along[w]) * 0.5;
+        int near_side = 1;                                         /* of the face's edges over the same place, the one towards the camera */
+        for (int a = 0; a < face->n && near_side; a++) {
+            const int b = a + 1 < face->n ? a + 1 : 0;
+            if (a == v || (along[a] - half) * (along[b] - half) >= 0.0) continue;
+            near_side = 1.0 / face->v[a].z + (1.0 / face->v[b].z - 1.0 / face->v[a].z) * (half - along[a]) / (along[b] - along[a]) <= (z0 + z1) * 0.5;
+        }
+        if (!near_side) continue;
+        for (int side = -1; side <= 1; side += 2) {
+            const double across = mid + side * reach, back = 1.0 - 2.0 / 256.0;
+            const double ax = m->x[m->a] + m->ux * along[v] - m->uy * across, ay = m->y[m->a] + m->uy * along[v] + m->ux * across;
+            for (size_t k = first; k < end; k++) {
+                const remaster_prim *q = &f->prim[k];
+                unsigned idx = 0; double part[2];
+                if (k == self || q->kind != SCENE_POLYGON || q->n < 3 || word_style(q->colour_word, q->darken, &idx) >= 1) continue;
+                if (q->plate && (!measure_face(q, &other) || other.high - other.low < 1.0 || !in_plane_of(q, face, 0))) continue;
+                if (!line_covered_by(q, ax, ay, z0 * back, m->ux * length, m->uy * length, (z1 - z0) * back, part)) continue;
+                const double p0 = along[v] + part[0] * length, p1 = along[v] + part[1] * length;
+                add_gap(g, p0 < p1 ? p0 : p1, p0 < p1 ? p1 : p0);
+            }
+        }
+    }
+}
+
+/* how wide the face would be at s if it were seen square on, in game pixels: its reach towards the camera and, for a narrow face that is not edge on (the brace beside a wheel), its width on the screen */
+static double width_at(const remaster_prim *face, const flat_face *m, const double *along, double s)
+{
+    double left = 1e9, right = -1e9, low = 1e9, high = 0.0;                                  /* 1/z of the face's two sides at s */
+    for (int v = 0; v < face->n; v++) {
+        const int w = v + 1 < face->n ? v + 1 : 0;
+        const double z0 = 1.0 / face->v[v].z, z1 = 1.0 / face->v[w].z, a = along[v] < along[w] ? along[v] : along[w], b = along[v] < along[w] ? along[w] : along[v];
+        if (s < a - 1e-6 || s > b + 1e-6) continue;
+        const double e0 = b - a < 1e-6 ? z0 : z0 + (z1 - z0) * (s - along[v]) / (along[w] - along[v]), e1 = b - a < 1e-6 ? z1 : e0;
+        const double c0 = (m->y[v] - m->y[m->a]) * m->ux - (m->x[v] - m->x[m->a]) * m->uy, c1 = (m->y[w] - m->y[m->a]) * m->ux - (m->x[w] - m->x[m->a]) * m->uy;
+        const double d0 = b - a < 1e-6 ? c0 : c0 + (c1 - c0) * (s - along[v]) / (along[w] - along[v]), d1 = b - a < 1e-6 ? c1 : d0;
+        left = fmin(left, fmin(d0, d1)); right = fmax(right, fmax(d0, d1));
+        if (e0 < low) low = e0;
+        if (e1 < low) low = e1;
+        if (e0 > high) high = e0;
+        if (e1 > high) high = e1;
+    }
+    if (high <= 0.0) return 0.0;
+    const double reach = (high - low) / high * 256.0, across = right - left;
+    return sqrt(reach * reach + across * across);
+}
+
+static void keep_thin_faces(remaster_frame *f, size_t first)
+{
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("F117_THIN_FACES"); on = !(e && atoi(e) == 0); }
+    if (!on) return;
+    const size_t end = f->n;                                       /* the strips come after the model's own faces */
+    for (size_t i = first; i < end; i++) {
+        const remaster_prim face = f->prim[i];
+        unsigned idx = 0;
+        flat_face m;
+        if (!face.plate || face.kind != SCENE_POLYGON || face.n < 3 || face.flat || word_style(face.colour_word, face.darken, &idx) != 0) continue;
+        if (!measure_face(&face, &m) || m.length <= 0.5 || m.high - m.low >= 2.0) continue;
+        const double turn = face_turn(&face), slim = (m.high - m.low) / m.length;
+        const double edge_on = (0.35 - turn) / 0.15, narrow = (0.2 - slim) / 0.1, part = edge_on > narrow ? edge_on : narrow;      /* seen edge on, or long and narrow from any side (a wheel's leg) */
+        if (part <= 0.0) continue;
+        double thick = m.high - m.low < 1.0 ? 1.0 : 2.0 - (m.high - m.low);
+        if (m.length < 2.0) thick *= (m.length - 0.5) / 1.5;
+        if (part < 1.0) thick *= part;
+        if (thick < 0.05 || painted_over(f, end, i, &face)) continue;
+        double st = 0.0, sz = 0.0, stt = 0.0, stz = 0.0, along[REMASTER_PRIM_VERTICES];
+        for (int v = 0; v < face.n; v++) {
+            const double z = 1.0 / face.v[v].z;
+            along[v] = (m.x[v] - m.x[m.a]) * m.ux + (m.y[v] - m.y[m.a]) * m.uy;
+            st += along[v]; sz += z; stt += along[v] * along[v]; stz += along[v] * z;
+        }
+        const double det = face.n * stt - st * st;                 /* its depth along the strip: the best line through the corners, moved back to the farthest */
+        if (det <= 0.0) continue;
+        const double slope = (face.n * stz - st * sz) / det;
+        double start = (sz - slope * st) / face.n, back = 0.0;
+        for (int v = 0; v < face.n; v++) { const double d = 1.0 / face.v[v].z - (start + slope * along[v]); if (d < back) back = d; }
+        start += back;
+        const double mid = (m.low + m.high) * 0.5;
+        double nearest = face.v[0].z, farthest = face.v[0].z;
+        for (int v = 1; v < face.n; v++) { if (face.v[v].z < nearest) nearest = face.v[v].z; if (face.v[v].z > farthest) farthest = face.v[v].z; }
+        strip_gaps gaps; gaps.n = 0;
+        solid_gaps(f, first, end, i, &face, &m, along, &gaps);
+        for (size_t k = first; k < end; k++) {                     /* the lights along the strip */
+            remaster_prim *q = &f->prim[k];
+            if (q->kind == SCENE_LINES ? q->n != 2 || q->v[0].x != q->v[1].x || q->v[0].y != q->v[1].y || q->v[0].z != q->v[1].z : q->kind != SCENE_DOTS) continue;
+            for (int v = 0; v < (q->kind == SCENE_LINES ? 1 : q->n); v++) {
+                if (q->v[v].z <= 0x10000) continue;
+                const double lx = 256.0 * q->v[v].x / q->v[v].z - m.x[m.a], ly = 256.0 * q->v[v].y / q->v[v].z - m.y[m.a], at = lx * m.ux + ly * m.uy;
+                if (fabs(ly * m.ux - lx * m.uy - mid) > thick * 0.5 + 0.35 || at < -0.35 || at > m.length + 0.35) continue;
+                int hidden = 0;                                    /* the body really is in front of it: left as it is */
+                for (size_t b = first; b < end && !hidden; b++) {
+                    const remaster_prim *w = &f->prim[b];
+                    double part[2];
+                    hidden = w->kind == SCENE_POLYGON && w->n >= 3 && !w->plate && word_style(w->colour_word, w->darken, &idx) < 1 &&
+                             line_covered_by(w, lx + m.x[m.a] - 0.25, ly + m.y[m.a], 1.0 / q->v[v].z, 0.5, 0.0, 0.0, part) && part[0] <= 0.5 && part[1] >= 0.5;
+                }
+                if (hidden) continue;
+                add_gap(&gaps, at - 0.35, at + 0.35);
+                if (q->v[v].z <= nearest || q->v[v].z > farthest * 1.001) continue;
+                const double forward = nearest / q->v[v].z;        /* the same place on the screen */
+                for (int e = v; e < (q->kind == SCENE_LINES ? 2 : v + 1); e++) {
+                    q->v[e].x = (int32_t)llround(q->v[e].x * forward); q->v[e].y = (int32_t)llround(q->v[e].y * forward); q->v[e].z = (int32_t)llround(nearest);
+                }
+            }
+        }
+        qsort(gaps.at, (size_t)gaps.n, sizeof gaps.at[0], cmp_double);      /* by where they begin */
+        double stop[REMASTER_PRIM_VERTICES + 2]; int stops = 0;    /* where its width may change: the corners */
+        for (int v = 0; v < face.n; v++) if (along[v] > 1e-3 && along[v] < m.length - 1e-3) stop[stops++] = along[v];
+        qsort(stop, (size_t)stops, sizeof stop[0], cmp_double);
+        double full = 0.0;                                         /* the strip narrows where the face itself does, as at the point of the nose */
+        for (int v = 0; v < face.n; v++) { const double w = width_at(&face, &m, along, along[v]); if (w > full) full = w; }
+        const double rod = 0.6 * fmin(fmax((0.2 - full / m.length) / 0.1, 0.0), 1.0);      /* but a part that is long and narrow by itself, as a wheel's leg, its brace and its door, keeps more than half its thickness to the end */
+        if (full > 3.0) full = 3.0;
+        if (full < 1e-6) continue;
+        stop[stops++] = m.length;
+        double from = 0.0;
+        for (int c = 0; c <= gaps.n; c++) {
+            const double upto = c < gaps.n ? gaps.at[c][0] : m.length;
+            for (int t = 0; t < stops && from < upto; t++) {
+                if (stop[t] <= from) continue;
+                const double to = stop[t] < upto ? stop[t] : upto, a0 = fmin(width_at(&face, &m, along, from) / full, 1.0), a1 = fmin(width_at(&face, &m, along, to) / full, 1.0), w0 = thick * (a0 + (1.0 - a0) * rod), w1 = thick * (a1 + (1.0 - a1) * rod);
+                remaster_prim strip = face;
+                strip.n = 4; strip.owner = (face.owner & ~0x7FFu) | 0x400u | (face.owner & 0x3FFu);      /* a face of its own: the real one is so steep that no depth may be read from both */
+                int bad = to - from < 1e-3 || (w0 < 0.05 && w1 < 0.05) || !remaster_frame_room(f, 1);
+                for (int v = 0; v < 4 && !bad; v++) {
+                    const int late = v == 1 || v == 2;
+                    const double s = late ? to : from, across = mid + (v < 2 ? -0.5 : 0.5) * (late ? w1 : w0), inv = (start + slope * s) * 0.9999;
+                    if (inv <= 0.0 || 1.0 / inv <= 0x10000 || 1.0 / inv >= INT32_MAX) { bad = 1; break; }
+                    const double depth = 1.0 / inv, sx = m.x[m.a] + m.ux * s - m.uy * across, sy = m.y[m.a] + m.uy * s + m.ux * across;
+                    strip.v[v].x = (int32_t)llround(sx * depth / 256.0);
+                    strip.v[v].y = (int32_t)llround(sy * depth / 256.0);
+                    strip.v[v].z = (int32_t)llround(depth);
+                }
+                if (!bad) f->prim[f->n++] = strip;
+                from = to;
+            }
+            if (c < gaps.n && gaps.at[c][1] > from) from = gaps.at[c][1];
+        }
+    }
+}
+
 static void poke16(machine_t *m, uint16_t seg, uint16_t off, uint16_t v)
 {
     const uint32_t at = ((uint32_t)seg << 4) + off;
@@ -2459,7 +2805,7 @@ int remaster_live_native(remaster_live *r, machine_t *m, const void *spec)
     memcpy(dropped, remaster_scene_dropped, sizeof dropped);
     const double tm1 = timing ? now_ms() : 0.0;
     remaster_scene_lod_shift((unsigned)n->shrink);                         /* the level of detail by the real distance, not the coarser unit's */
-    const int added = remaster_scene_add(r->scene, m->mem, 0x100000, ds, n->bank, n->model, n->pos, target);
+    const int added = remaster_scene_add(r->scene, m->mem, 0x100000, ds, n->bank, n->model, n->pos, n->eye_height, target);
     if (added < 0 || memcmp(dropped, remaster_scene_dropped, sizeof dropped)) r->frame_complete = 0;
     const double tm2 = timing ? now_ms() : 0.0;
     {   /* F117_FAR_DOTS_OFF (diagnostic): no point primitives from objects drawn at a coarser level than their own ring */
@@ -2811,14 +3157,22 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
         r->pending_terrain = 0;
         r->pending_projectile = 0;
         memset(r->pending_camera_offset, 0, sizeof r->pending_camera_offset);
+        /* R131: DC46 draws the player's own jet with other model numbers than it was placed with (24 becomes 31 with the gear up; 33, 34 and sometimes 35 with it
+         * down), so the placement is looked up by the number in the deferred entry ([bp-4], word +8), not by the drawn one. */
+        unsigned placed = r->model;
+        const uint16_t back = peek16(m, ss, sp);
+        if (back == 0xDE66 || back == 0xDE85 || back == 0xDEA4 || back == 0xDED5 || back == 0xDF03)
+            placed = peek16(m, m->cpu.seg[S_DS], (uint16_t)(peek16(m, ss, (uint16_t)(m->cpu.r[R_BP] - 4)) + 8)) & 0x7Fu;
+        r->pending_found = 0;
         for (unsigned u = r->nunits; u > 0; --u) {
-            if (r->units[u - 1].bank == r->bank && r->units[u - 1].model == r->model &&
+            if (r->units[u - 1].bank == r->bank && r->units[u - 1].model == placed &&
                 !memcmp(r->units[u - 1].position, r->position, sizeof r->position)) {
                 r->pending_inv_depth = r->units[u - 1].inv_depth;
                 r->pending_shrink = r->units[u - 1].shrink;
                 r->pending_terrain = r->units[u - 1].terrain;
                 r->pending_projectile = r->units[u - 1].projectile;
                 memcpy(r->pending_camera_offset, r->units[u - 1].camera_offset, sizeof r->pending_camera_offset);
+                r->pending_found = 1;
                 break;
             }
         }
@@ -2834,6 +3188,13 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
             r->ortho_skipped++;
         } else if (r->pending) {
             r->pending = 0;
+            {   /* F117_UNIT_LOG=FROM (diagnostic; count its LOST lines): a model of the 3D view drawn without its placement would get the wrong distance (R131) */
+                static int on = -1; static unsigned long long from;
+                if (on < 0) { const char *e = getenv("F117_UNIT_LOG"); on = e != NULL; from = e ? strtoull(e, NULL, 0) : 0; }
+                if (on && m->cpu.icount >= from)
+                    fprintf(stderr, "[unit] %s copy %d bank %04X model %u at %d %d %d scale %g clock %llu view %02X\n", r->pending_found ? "placed" : "LOST", r->replay_copy, (unsigned)r->bank, (unsigned)r->model,
+                            r->position[0], r->position[1], r->position[2], r->pending_inv_depth, (unsigned long long)m->cpu.icount, (unsigned)m->mem[(((uint32_t)m->cpu.seg[S_DS] << 4) + 0xC0A6) & 0xFFFFF]);
+            }
             const size_t first = r->frame.n;
             unsigned dropped[3];
             memcpy(dropped, remaster_scene_dropped, sizeof dropped);
@@ -2846,7 +3207,8 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
             uint8_t *d48 = &m->mem[(((uint32_t)m->cpu.seg[S_DS] << 4) + 0x48C4) & 0xFFFFF];
             const uint8_t keep48 = *d48;
             if (far_darken >= 0) *d48 = (uint8_t)far_darken;
-            const int n = remaster_scene_add(r->scene, m->mem, 0x100000, m->cpu.seg[S_DS], r->bank, r->model, r->position, &r->frame);
+            const int n = remaster_scene_add(r->scene, m->mem, 0x100000, m->cpu.seg[S_DS], r->bank, r->model, r->position,
+                                             (int16_t)peek16(m, m->cpu.seg[S_DS], 0x49B0), &r->frame);
             *d48 = keep48;
             {   static int plog = -1; if (plog < 0) plog = getenv("F117_PROJ_SWAP_LOG") != NULL;   /* R102 item 2 (diagnostic): faces each projectile model gave, 0 = the game drew nothing */
                 if (plog && r->pending_projectile) fprintf(stderr, "[proj-faces] clock %llu slot %u faces %zu\n", (unsigned long long)m->cpu.icount, r->pending_projectile - 1u, r->frame.n - first); }
@@ -2855,7 +3217,9 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
                 int32_t correction[3];
                 model_camera_correction(m, r->pending_camera_offset, correction);
                 finish_model(r->scene, &r->frame, first, n >= 0 ? r->pending_shrink : 0, r->pending_inv_depth, correction, r->pending_terrain);
+                if (!r->pending_terrain) cut_covered_lines(&r->frame, first);
                 if (r->pending_air_id > 0) air_model_or_dot(r, m, first, r->pending_air, r->pending_air_id, r->pending_air_unit);
+                if (!r->pending_terrain) keep_thin_faces(&r->frame, first);
                 if (r->pending_projectile) {
                     const unsigned slot = r->pending_projectile - 1;
                     r->frame_projectiles.key[slot] = rerun_projectile_read(m->mem, m->cpu.seg[S_DS], slot);
@@ -3897,7 +4261,7 @@ static void nat_part(void *vj, int part)
         unsigned dropped[3];
         memcpy(dropped, remaster_scene_dropped, sizeof dropped);
         remaster_scene_lod_shift((unsigned)n->shrink);
-        const int added = remaster_scene_add_at(w->scene, w->ds, m->mem + ((size_t)n->bank << 4), n->model, n->pos, &w->frame);
+        const int added = remaster_scene_add_at(w->scene, w->ds, m->mem + ((size_t)n->bank << 4), n->model, n->pos, n->eye_height, &w->frame);
         if (added < 0) {                                  /* refused: the serial path counts it and lets the game place it */
             rc->took = 0; w->frame.n = first; g_decl[5]++;
             memcpy(dsp, saved, TEMPLATE_LEN); w->ds[0x48C4] = keep48c4;
@@ -3974,6 +4338,19 @@ int remaster_live_native_permute(const uint32_t *perm, size_t n)
     return 1;
 }
 
+/* The light words [7C9C] are the last drawn model's. The game writes them for every object from the fixed direction at [7D84] and the object's own turn (VGAME 120A:04C9), so after a turned one - a
+ * missile or an aircraft in view - they match no terrain template, and the batch declined every pick: 41,000 of them were made twice (15 ms a copy for 9). Terrain is placed with zero angles: its
+ * words are always the same and every template holds them. Put them back, as the first terrain object placed by the game does. F117_BASE_LIGHT=0 turns this off. */
+static void base_light(const remaster_live *r, machine_t *m, uint32_t ds_at)
+{
+    static int on = -1;
+    if (on < 0) on = env_default_on("F117_BASE_LIGHT");
+    if (!on || !r->ntmpl) return;
+    const uint8_t *light = r->tmpl[0].bytes + (0x7C9C - TEMPLATE_AT);
+    for (uint32_t t = 1; t < r->ntmpl; t++) if (memcmp(light, r->tmpl[t].bytes + (0x7C9C - TEMPLATE_AT), 6)) return;
+    memcpy(m->mem + ds_at + 0x7C9C, light, 6);
+}
+
 static int native_batch_impl(remaster_live *r, machine_t *m, const void *vspec, const unsigned char *elig, size_t n, unsigned char *took, int append)
 {
     static int off = -1;
@@ -3998,6 +4375,7 @@ static int native_batch_impl(remaster_live *r, machine_t *m, const void *vspec, 
         if (!g_nw_tls[i].ds) g_nw_tls[i].ds = (uint8_t *)malloc(SCENE_SEGMENT);
         if (!g_nw_tls[i].scene || !g_nw_tls[i].ds) return 0;
     }
+    if (!append) base_light(r, m, (uint32_t)ds_at);
     if (!append) g_ftmpl.n = 0;
     if (g_far_instances && r->replay_copy && !append && r->ntmpl > 0) {
         nat_worker *w0 = &g_nw_tls[0];
@@ -4038,7 +4416,7 @@ static int native_batch_impl(remaster_live *r, machine_t *m, const void *vspec, 
             remaster_frame_clear(&w0->frame);
             remaster_scene_lod_shift(0);
             const int16_t zpos[3] = { 0, 0, 0 };
-            const int added = remaster_scene_add_at(w0->scene, w0->ds, m->mem + ((size_t)r->tmpl[t].bank << 4), r->tmpl[t].model, zpos, &w0->frame);
+            const int added = remaster_scene_add_at(w0->scene, w0->ds, m->mem + ((size_t)r->tmpl[t].bank << 4), r->tmpl[t].model, zpos, 0, &w0->frame);
             memcpy(dsp0, saved0, TEMPLATE_LEN); w0->ds[0x48C4] = keep48c4;
             if (added < 0 || w0->frame.n == 0) continue;
             /* Level decals require the ground pass and its separate tie rules. */

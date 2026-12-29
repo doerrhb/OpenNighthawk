@@ -55,9 +55,11 @@ static const keyref_row PAGE2[] = {
 static const keyref_row PAGE3[] = {
     { NULL, "TRACKING CAMERA (RIGHT MFD)" },
     { "Cam ahead", "/", "/" },
-    { "Cam rear", ">" },
-    { "Cam left", "<   (see note)" },
-    { "Cam right", "M   (see note)", "M" },
+    { "Cam rear", ">", "." },
+    { "Cam left", "M   (see note)", "M" },
+    { "Cam right", "<   (see note)", "," },
+    { "Cam zoom in", "]", "]" },
+    { "Cam zoom out", "[", "[" },
     { "Designate new target", "N", "N" },
     { "Select target", "B", "B" },
     { NULL, "INS WAYPOINTS" },
@@ -83,7 +85,7 @@ static const keyref_row PAGE_VIEWS[] = {
 static const keyref_row PAGE4[] = {
     { NULL, "THIS PROGRAM" },
     { "Menu open / close", "` (tilde)" },
-    { "Other tab in the menu", "Tab" },
+    { "Next tab in the menu", "Tab" },
     { "Settings menu", "Ctrl+Alt+S" },
     { "This key list", "Ctrl+Alt+K" },
     { "Turn its pages", "left / right arrow" },
@@ -102,7 +104,7 @@ static const char *const NOTES[KEYREF_PAGES] = {
     "Joystick, mouse, arrow keys or the numeric keypad all steer.",
     "",
     "",
-    "Cam left and right: the manual's appendix has them the other way round; its text's order is shown. * shift without a joystick.",
+    "Cam left and right: the manual's text (pp. 17, 43, 46) has them swapped; its appendix is right. * shift without a joystick.",
     "A gamepad's right stick looks while held (Settings, Controls: Look) and R3 is the compact cockpit.",
     "The settings menu and the pause work while you fly; the last four keys only while a saved flight is watched (--watch).",
 };
@@ -188,13 +190,13 @@ void keyref_render_bind(int page, uint32_t *px, int w, int h, int cursor, int wa
 
 void keyref_tabs(int active, uint32_t *px, int w, int h)
 {
-    static const char *const NAME[2] = { "SETTINGS", "KEYS" };
+    static const char *const NAME[3] = { "SETTINGS", "KEYS", "MANUAL" };
     static const char hint[] = "Tab: switch   `: close";
     const int pw = 560, x0 = (w - pw) / 2;
     for (int y = 6; y < 30 && y < h; y++)
         for (int x = x0; x < x0 + pw && x < w; x++) px[y * w + x] = 0xF0101820u;
-    for (int i = 0; i < 2; i++) {
-        const int x = x0 + 16 + i * 120;
+    for (int i = 0; i < 3; i++) {
+        const int x = x0 + 16 + i * 112;
         if (i == active) for (int y = 26; y < 29; y++) for (int xx = x - 6; xx < x + 100; xx++) px[y * w + xx] = 0xFFFFE060u;
         put_text(px, w, h, x, 10, NAME[i], i == active ? 0xFFFFE060u : 0xFF909090u);
     }
