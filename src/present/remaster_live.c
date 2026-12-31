@@ -30,7 +30,7 @@ typedef struct {
 struct remaster_frame_copy {
     remaster_prim *prim;
     size_t n, cap;
-    int origin[2];
+    int origin[3];
     /* Part B Stage 2 (F117_STAGE2): what a step's scene needs besides its primitives, so two of them can be blended into a picture */
     int32_t band[BAND_REC_FINE];
     int have_band, window[4], complete;
@@ -190,11 +190,9 @@ struct remaster_live {
     unsigned pending_projectile;
     int pending_air, pending_air_id, pending_air_unit;   /* R102: the aircraft's depth, held dot and unit when this is an aircraft's model (rerun_air_hold_take), else 0 */
     unsigned air_frame, air_model_frame[64];   /* R102: frames counted at each reset; the frame each unit last showed its model (the latch) */
-    struct { uint16_t model; int depth, id, unit; } air_place[32];   /* R102: the aircraft models the loop placed this frame (BB0D's model argument), their depths and held dots */
-    unsigned nair;
     projectile_scene frame_projectiles, staged_projectiles, done_projectiles;
     remaster_far_buf far_buf, staged_far, done_far;
-    struct { uint16_t bank, model; int16_t position[3]; uint8_t projectile; double inv_depth, camera_offset[3]; int shrink, terrain; } units[UNITS_MAX];
+    struct { uint16_t bank, model; int16_t position[3]; uint8_t projectile; double inv_depth, camera_offset[3]; int shrink, terrain; int air_depth, air_id, air_unit; } units[UNITS_MAX];   /* air_...: an aircraft the loop placed (BB0D): its depth, held dot and unit (R102) */
     /* Templates for natively drawn static terrain objects: the game's pose state (DS:7B28 .. 7DA0) as it stood for one terrain object of a model
      * this frame; a later object of the same model patches only what depends on its place (remaster_live_native). */
     struct { uint16_t bank, model; int parts; uint8_t bytes[TEMPLATE_LEN]; } tmpl[96];
@@ -227,17 +225,18 @@ struct remaster_live {
     struct { uint16_t model; unsigned seen, match, differ, behind_mine, behind_game, off1, off8, farther; } check[256];
     unsigned nchecks;
     int32_t band_rec[BAND_REC_FINE];  /* the sky and ground band pass's starting state (band_state.h), for the frame in progress */
-    int have_band, camera_mfd;
+    int have_band, camera_mfd, map_pass;      /* camera_mfd, map_pass: the pass being drawn is the right display's camera or the moving map, not the view */
+    double mfd_axis; int16_t mfd_at[3];   /* R153: the right display's target stands on its camera's axis: how far away exactly (0: none), and its place as the game rounds it */
     int16_t cam_rec[12]; int have_cam;   /* the frame in progress: its view matrix and attitude (first model request) */
     remaster_frame done;                /* the last completed frame, with its band state, origin and window, for compositing */
     int32_t done_band[BAND_REC_FINE];
-    int done_have_band, have_done, done_origin[2], done_window[4];
+    int done_have_band, have_done, done_origin[3], done_window[4];
     int16_t done_cam[12]; int done_have_cam;
     /* Deferred mode (remaster_live_set_deferred): a copy stages its finished frame here instead of replacing `done`, which a worker may be reading; the main
      * thread makes it the done frame with remaster_live_commit at a point where the worker is idle. */
     remaster_frame staged;
     int32_t staged_band[BAND_REC_FINE];
-    int staged_have_band, have_staged, staged_origin[2], staged_window[4], staged_complete;
+    int staged_have_band, have_staged, staged_origin[3], staged_window[4], staged_complete;
     int16_t staged_cam[12]; int staged_have_cam;
     uint32_t eye[2], done_eye[2], staged_eye[2];
     int height, done_height, staged_height, forward, done_forward, staged_forward, cockpit, done_cockpit, staged_cockpit;
@@ -248,8 +247,43 @@ struct remaster_live {
     uint32_t staged_proj_owner[RERUN_PROJECTILE_COUNT];
     int deferred, copy_open;
     long hud_at, done_hud_at;           /* the frame's primitives before the HUD pass (-1: no HUD pass yet) */
-    int origin[2], window[4];       /* the game's screen origin [8602],[8604] and clip window [85FA],[85FC],[85FE],[8600] */
+    int origin[3], window[4];       /* the game's screen origin [8602],[8604] and clip window [85FA],[85FC],[85FE],[8600]; origin[2]: the row of the
+                                     * Macintosh's horizon when the frame is seen through its camera (scene_camera), else 0 */
 };
+
+/* The Macintosh graphics (R144): the scene goes under the Macintosh's cockpit and head-up display, so it is seen through its camera.
+ * That one's picture is 640 x 480, a point at x, y, z in column 319 + 512 x / z and row 108 + 512 y / z (240 in a view without the
+ * cockpit's window), with y in square pixels: ours is y * 3 / 4 for the 320 x 200 picture, so its world stands 10/9 as tall. */
+static volatile int g_mac_camera;
+void remaster_live_set_mac_camera(int on) { g_mac_camera = on != 0; }
+int remaster_live_done_mac(const remaster_live *r) { return r && r->have_done && r->done_origin[2]; }
+typedef struct { double cx, cy, sx, sy; } scene_camera;
+static scene_camera camera_of(const int origin[3], double ux, double uy, double xoff)
+{
+    scene_camera c = { origin[0] * ux + xoff, origin[1] * uy, 256.0 * ux, 256.0 * uy };      /* the game's origin, in its 320 x 200 pixels */
+    if (origin[2]) { c.cx = 319.5 / 2 * ux + xoff; c.cy = (origin[2] + 0.5) * 200 / 480 * uy; c.sy *= 10.0 / 9; }
+    return c;
+}
+/* What the Macintosh's effects are painted with: its own colours 50h to 5Fh, and its tracers' pens, 4Bh and 3Ch. Nothing in the world has
+ * these numbers: a model's materials are 00h to 0Fh, 13h, and 60h up with their shades, and the game's own effects are not drawn then. The
+ * last is the flickering colour of fires and exhausts, number 0Dh of the models: the Macintosh's 0Fh. */
+static uint32_t g_mac_colour[19];
+void remaster_live_set_mac_colours(const uint32_t c[19]) { memcpy(g_mac_colour, c, sizeof g_mac_colour); }
+/* The picture under a scene that is shown whole (the Macintosh's cockpit comes over it later): w x h pixels, every one the scene's. */
+static struct { uint8_t *src, *tag; int w, h; } g_whole;
+static int whole_picture(int w, int h)
+{
+    if (g_whole.w != w || g_whole.h != h) {
+        const size_t n = (size_t)w * h;
+        free(g_whole.src); free(g_whole.tag);
+        g_whole.src = (uint8_t *)calloc(n, 1); g_whole.tag = (uint8_t *)malloc(n);
+        g_whole.w = w; g_whole.h = h;
+        if (g_whole.tag) memset(g_whole.tag, DT_MODEL_SOLID, n);
+        if (!g_whole.src || !g_whole.tag) g_whole.w = 0;
+    }
+    return g_whole.w != 0;
+}
+int remaster_live_whole_is(const uint8_t *src) { return g_whole.w && src == g_whole.src; }
 
 remaster_live *remaster_live_new(int w, int h)
 {
@@ -298,8 +332,8 @@ void remaster_live_copy_begin(remaster_live *r)
     r->far_buf.nvtx = 0; r->far_buf.ninst = 0;
     memset(&r->frame_projectiles, 0, sizeof r->frame_projectiles);
     r->pending = 0;
-    r->nunits = 0; r->nair = 0;
-    r->have_band = 0; r->camera_mfd = 0; r->have_cam = 0;
+    r->nunits = 0;
+    r->have_band = 0; r->camera_mfd = r->map_pass = 0; r->have_cam = 0; r->mfd_axis = 0.0;
     if (r->deferred) {              /* the done frame stays as the worker has it; the copy's result is staged and committed later */
         r->have_staged = 0; r->staged.n = 0; r->copy_open = 1;
         r->staged_hud_set = 0;
@@ -329,7 +363,18 @@ static void stage_frame(remaster_live *r)
 
 int remaster_live_end_hold(remaster_live *r)
 {
-    if (!r || !r->deferred || !r->copy_open || r->camera_mfd || !r->frame.n || r->hud_at < 0 || !r->have_band) return 0;
+    if (!r || !r->deferred || !r->copy_open) return 0;
+    if (r->camera_mfd || r->map_pass) return r->have_staged;      /* the view's own pass is over and was staged when this one began */
+    if (!r->frame.n || r->hud_at < 0 || !r->have_band) return 0;
+    stage_frame(r);
+    return r->have_staged;
+}
+
+int remaster_live_end_cut(remaster_live *r)
+{
+    if (!r || !r->deferred || !r->copy_open) return 0;
+    if (r->camera_mfd || r->map_pass) return r->have_staged;
+    if (!r->frame.n || !r->have_band) return 0;
     stage_frame(r);
     return r->have_staged;
 }
@@ -378,6 +423,7 @@ static uint16_t peek16(const machine_t *m, uint16_t seg, uint16_t off)
 }
 
 static uint32_t dac_colour(const machine_t *m, unsigned index);
+static void poke16(machine_t *m, uint16_t seg, uint16_t off, uint16_t v);
 
 /* A colour word as the original's fill reads it (model_fill, VGAME 1377:0B09 with model_fill_begin 1377:01E0; the code is
  * documented in src/matched/matched.c). The high byte is the style: FF one colour (the low byte; a low byte of A0h or
@@ -438,6 +484,8 @@ void remaster_live_ignore_palette_override(int on) { g_override_ignored = on; }
 static uint32_t dac_colour(const machine_t *m, unsigned index)
 {
     const uint8_t *ov = g_override_ignored ? NULL : g_palette_thread ? g_palette_thread : g_palette_override;
+    if (g_mac_camera && g_mac_colour[0] && ((index >= 0x50 && index < 0x60) || index == 0x4B || index == 0x3C || index == 0x0D))
+        return g_mac_colour[index >= 0x50 ? index - 0x50 : index == 0x4B ? 16 : index == 0x3C ? 17 : 18];
     return palette_fade_colour(ov ? ov : m->dac, index);    /* the dusk fade's colour while the entry fades, else v << 2 | v >> 4 */
 }
 
@@ -452,7 +500,7 @@ static uint32_t mean_colour(uint32_t a, uint32_t b)
  * per pixel of the game's 320 x 200 picture across and down: h/240 and h/200 for a picture at the 4:3 shape, N and N for the
  * picture N times finer that the Enhanced presentation keeps (320N x 200N, stretched to 4:3 later). */
 static void draw_scene_ex(const machine_t *m, remaster_target *t, const remaster_frame *fr, const int32_t band_rec[],
-                          int have_band, const int origin[2], const int window[4], double ux, double uy, double xoff, int wide, int stage,
+                          int have_band, const int origin[3], const int window[4], double ux, double uy, double xoff, int wide, int stage,
                           double *timing, int *late_palette_safe);
 
 /* xoff is the target pixel at which the game's own 320-pixel-wide picture starts, and wide asks for the world to fill the
@@ -461,13 +509,14 @@ static void draw_scene_ex(const machine_t *m, remaster_target *t, const remaster
  * below, so a stage must be finished everywhere before the next starts): 1 the clear, the bands and the polygons, 2 the whole-line
  * pass, 3 the ordinary line pass and the mask outside the game's window. */
 static void draw_scene_ex(const machine_t *m, remaster_target *t, const remaster_frame *fr, const int32_t band_rec[],
-                          int have_band, const int origin[2], const int window[4], double ux, double uy, double xoff, int wide, int stage,
+                          int have_band, const int origin[3], const int window[4], double ux, double uy, double xoff, int wide, int stage,
                           double *timing, int *late_palette_safe)
 {
     const int do1 = stage == 0 || stage == 1, do2 = stage == 0 || stage == 2, do3 = stage == 0 || stage == 3;
     const double tq0 = timing ? now_ms() : 0.0;
-    t->cx = origin[0] * ux + xoff; t->cy = origin[1] * uy;           /* the game's origin, in its 320 x 200 pixels */
-    t->sx = 256.0 * ux; t->sy = 256.0 * uy;
+    const int game[3] = { origin[0], origin[1], 0 };
+    const scene_camera eye = camera_of(origin, ux, uy, xoff), flat = camera_of(game, ux, uy, xoff);     /* flat: the bands are kept in the game's own pixels */
+    t->cx = eye.cx; t->cy = eye.cy; t->sx = eye.sx; t->sy = eye.sy;
     t->near_z = 0x10000;
     uint32_t palette[256];
     for (unsigned i = 0; i < 256; i++) palette[i] = dac_colour(m, i);
@@ -510,8 +559,8 @@ static void draw_scene_ex(const machine_t *m, remaster_target *t, const remaster
                     }
                 }
                 for (int k = 0; k < 4; k++) {   /* a screen point as a camera-space point at a very large depth */
-                    v[k].x = (int32_t)((ex[k] * ux + xoff - t->cx) * far_z / t->sx);
-                    v[k].y = (int32_t)((ey[k] * uy - t->cy) * far_z / t->sy);
+                    v[k].x = (int32_t)((ex[k] * ux + xoff - flat.cx) * far_z / flat.sx);
+                    v[k].y = (int32_t)((ey[k] * uy - flat.cy) * far_z / flat.sy);
                     v[k].z = (int32_t)far_z;
                 }
                 /* A smooth gradient instead of 16 flat bands: the edge between two bands takes the mean of their palette
@@ -684,8 +733,10 @@ static int is_span_tag(uint8_t tag) { return tag == DT_SPANPOLY_FINE || tag == D
 
 /* The nearest of the 256 palette entries (six-bit channels) to an 0xAARRGGBB colour, with a small cache. */
 /* The cache is keyed by the palette's contents (a hash of its 768 bytes, made when a worker starts its share), not its address: the same
- * buffer holds a different palette every few pictures, and a stale answer would depend on what was asked before. */
+ * buffer holds a different palette every few pictures, and a stale answer would depend on what was asked before. The entries are compared as they
+ * are shown (palette_fade.h: the dusk fade, the Macintosh's nights), since the colour asked for is one that is shown. */
 static F117_TLS const uint8_t *g_np_dac;
+static F117_TLS uint8_t g_np_rgb[768];
 static F117_TLS uint64_t g_np_key;
 static void nearest_reset(void) { g_np_dac = NULL; }
 static uint8_t nearest_index(const uint8_t *dac, uint32_t c)
@@ -693,7 +744,8 @@ static uint8_t nearest_index(const uint8_t *dac, uint32_t c)
     static F117_TLS struct { uint32_t colour; uint8_t index; uint8_t valid; uint64_t palette; } cache[4096];
     if (g_np_dac != dac) {
         uint64_t h = 1469598103934665603ull;
-        for (int i = 0; i < 768; i++) h = (h ^ dac[i]) * 1099511628211ull;
+        palette_fade_expand8(dac, g_np_rgb);
+        for (int i = 0; i < 768; i++) h = (h ^ g_np_rgb[i]) * 1099511628211ull;
         g_np_key = h | 1;
         g_np_dac = dac;
     }
@@ -703,7 +755,7 @@ static uint8_t nearest_index(const uint8_t *dac, uint32_t c)
     unsigned best = 0;
     long bestd = -1;
     for (unsigned i = 0; i < 256; i++) {
-        const int r = dac[i * 3] << 2 | dac[i * 3] >> 4, g = dac[i * 3 + 1] << 2 | dac[i * 3 + 1] >> 4, b = dac[i * 3 + 2] << 2 | dac[i * 3 + 2] >> 4;
+        const int r = g_np_rgb[i * 3], g = g_np_rgb[i * 3 + 1], b = g_np_rgb[i * 3 + 2];
         const long d = (long)(r - cr) * (r - cr) + (long)(g - cg) * (g - cg) + (long)(b - cb) * (b - cb);
         if (bestd < 0 || d < bestd) { bestd = d; best = i; }
     }
@@ -842,8 +894,9 @@ static void replace_part(void *arg, int part)
                             /* the original's line pixel must be this line's colour (the doors' yellow beside the doors' yellow, a
                              * light beside its light), or a line the original hides would show */
                             const unsigned oc = src[ni];
-                            const int dr = (int)(dac[oc * 3] << 2) - (int)(ls >> 16 & 255), dg = (int)(dac[oc * 3 + 1] << 2) - (int)(ls >> 8 & 255),
-                                      db = (int)(dac[oc * 3 + 2] << 2) - (int)(ls & 255);
+                            const uint32_t os = palette_fade_colour(dac, oc) & 0xFCFCFCu;       /* as it is shown, like the line's */
+                            const int dr = (int)(os >> 16) - (int)(ls >> 16 & 255), dg = (int)(os >> 8 & 255) - (int)(ls >> 8 & 255),
+                                      db = (int)(os & 255) - (int)(ls & 255);
                             if (abs(dr) + abs(dg) + abs(db) < 96) { near_line = 1; break; }
                         }
                     if (near_line) col = ls;
@@ -901,8 +954,9 @@ static uint32_t own_scene_colour(const own_job *j, long ti, int gx, int gy)
             const long ni = (long)yy * j->w + xx;
             if (j->tag[ni] != DT_OUTLINE_FINE && j->tag[ni] != DT_OUTLINE_COARSE) continue;
             const unsigned oc = j->src[ni];
-            const int dr = (int)(j->dac[oc * 3] << 2) - (int)(ls >> 16 & 255), dg = (int)(j->dac[oc * 3 + 1] << 2) - (int)(ls >> 8 & 255),
-                      db = (int)(j->dac[oc * 3 + 2] << 2) - (int)(ls & 255);
+            const uint32_t os = palette_fade_colour(j->dac, oc) & 0xFCFCFCu;      /* as it is shown, like the line's */
+            const int dr = (int)(os >> 16) - (int)(ls >> 16 & 255), dg = (int)(os >> 8 & 255) - (int)(ls >> 8 & 255),
+                      db = (int)(os & 255) - (int)(ls & 255);
             if (abs(dr) + abs(dg) + abs(db) < 96) return ls;
         }
     return col;
@@ -1397,10 +1451,8 @@ static int gpu_prepare(remaster_live *r, const machine_t *m, int n, int w, int h
             g_rec_par.fr = &r->done;
             g_rec_par.palette = palette;
             g_rec_par.chunks = g_par_chunks;
-            g_rec_par.cx = r->done_origin[0] * (double)n + (double)xoff;
-            g_rec_par.cy = r->done_origin[1] * (double)n;
-            g_rec_par.sx = 256.0 * (double)n;
-            g_rec_par.sy = 256.0 * (double)n;
+            const scene_camera eye = camera_of(r->done_origin, n, n, xoff);
+            g_rec_par.cx = eye.cx; g_rec_par.cy = eye.cy; g_rec_par.sx = eye.sx; g_rec_par.sy = eye.sy;
             g_rec_par.line_w = (double)n > 1.0 ? (double)n : 1.0;
             g_rec_par.track_depth = g_track_depth;
             g_rec_par.late_palette = late_palette;
@@ -1464,14 +1516,12 @@ rec_done:
     gin->w = w; gin->h = h; gin->tw = tw; gin->xoff = xoff; gin->rw = g_own_w; gin->rh = g_own_h;
     gin->x0 = (int)(r->done_window[0] * n); gin->x1 = (int)((r->done_window[2] + 1) * n);
     gin->y0 = (int)(r->done_window[1] * n); gin->y1 = (int)((r->done_window[3] + 1) * n);
-    gin->complete = complete; gin->tagflags = flags;
+    gin->complete = complete || r->done_origin[2]; gin->tagflags = flags;
     if (raw_prims && nraw_prims) {
         gin->raw_prims = raw_prims;
         gin->nraw_prims = nraw_prims;
-        gin->raw_cx = r->done_origin[0] * (double)n + (double)xoff;
-        gin->raw_cy = r->done_origin[1] * (double)n;
-        gin->raw_sx = 256.0 * (double)n;
-        gin->raw_sy = 256.0 * (double)n;
+        const scene_camera eye = camera_of(r->done_origin, n, n, xoff);
+        gin->raw_cx = eye.cx; gin->raw_cy = eye.cy; gin->raw_sx = eye.sx; gin->raw_sy = eye.sy;
         gin->raw_line_w = (double)n > 1.0 ? (double)n : 1.0;
         gin->raw_far_light_perspective = far_light_size();
     }
@@ -1482,10 +1532,11 @@ rec_done:
         gin->nfar_vtx = r->done_far.nvtx;
         gin->far_inst = r->done_far.inst;
         gin->nfar_inst = r->done_far.ninst;
-        gin->far_proj.cx = (float)(r->done_origin[0] * (double)n + (double)xoff);
-        gin->far_proj.cy = (float)(r->done_origin[1] * (double)n);
-        gin->far_proj.sx = (float)(256.0 * (double)n);
-        gin->far_proj.sy = (float)(256.0 * (double)n);
+        const scene_camera eye = camera_of(r->done_origin, n, n, xoff);
+        gin->far_proj.cx = (float)eye.cx;
+        gin->far_proj.cy = (float)eye.cy;
+        gin->far_proj.sx = (float)eye.sx;
+        gin->far_proj.sy = (float)eye.sy;
         gin->far_proj.inv_fw2 = (float)(2.0 / (double)tw);
         gin->far_proj.inv_fh2 = (float)(2.0 / (double)h);
         memcpy(gin->far_proj.colors, gin->palette, sizeof gin->far_proj.colors);
@@ -1561,7 +1612,7 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
     /* A wide picture (wide_w > w) is drawn once, on a canvas wide_w across with the game's own picture xoff pixels in: the composite
      * reads its centre, and the margins and the centre together are the wide picture (wide_out). */
     const int wide = wide_w >= w && mask && rgb && wide_out, tw = wide ? wide_w : w, xoff = (tw - w) / 2;      /* wide_w == w: a wide picture with no margins */
-    int complete = scene_is_complete(r);
+    int complete = scene_is_complete(r) || r->done_origin[2];
     line_series(r, m);
     {   /* F117_PRIM_HIST=FROM (diagnostic): the primitives of the first composite from that clock, counted by model and kind (to diff one walk mode against another) */
         static unsigned done_hist; const char *hs = done_hist >= 6 ? NULL : getenv("F117_PRIM_HIST");
@@ -1614,7 +1665,9 @@ int remaster_live_compose(remaster_live *r, const machine_t *m, int n, const uin
     cockpit_ext_pic ext;
     static int ext_off = -1;
     if (ext_off < 0) ext_off = getenv("F117_REMASTER_THREADCHECK") != NULL || getenv("F117_GPU_DUMP") != NULL;
-    const int extended = wide && tw > w && !ext_off && cockpit_ext_apply(n, src, tag, tw, &ext);
+    const int whole = wide && r->done_origin[2] && whole_picture(tw, h);
+    if (whole) { ext.src = g_whole.src; ext.tag = g_whole.tag; }
+    const int extended = whole || (wide && tw > w && !ext_off && cockpit_ext_apply(n, src, tag, tw, &ext));
     const uint8_t *psrc = extended ? ext.src : src, *ptag = extended ? ext.tag : tag;
     const int pw = extended ? tw : w, pxoff = extended ? 0 : xoff;
     uint32_t *gpu_check = NULL;                  /* F117_GPU_COMPOSE_CHECK: the GPU's wide picture, kept to compare with the CPU's */
@@ -2012,6 +2065,71 @@ static void model_camera_correction(machine_t *m, const double camera_offset[3],
             value += camera_offset[world] * (int16_t)peek16(m, m->cpu.seg[S_DS], (uint16_t)(0x7B28 + 2 * (3 * world + axis)));
         correction[axis] = (int32_t)llround(value);
     }
+}
+
+/* F117_SCENE_MOTION_LOG=FILE (diagnostic, tools/scene_motion.py): where every copy really draws each thing, so what glides, steps and shakes can be told apart: under
+ * "copy CLOCK T" (the step's clock, the place between the two steps) a line "p MODEL FACE ITEM NTH X Y Z SCALE" for the first corner of each primitive of the main scene
+ * after "v VIEW HEADING PITCH ROLL" and the view matrix's nine words, and "m MODEL X Y HEIGHT T0 T1 T2" for each model of the right display's
+ * picture (its place, then its translation in camera space), and "o WHAT ID X Y SIZE" for each overlay (rerun.c place_note). F117_SCENE_MOTION_FROM bounds it; at most 400 copies. F117_SCENE_MOTION_ONLY=o: the overlays alone, of the whole flight. */
+static int motion_only(void) { static int v = -1; if (v < 0) { const char *e = getenv("F117_SCENE_MOTION_ONLY"); v = e && *e == 'o'; } return v; }
+static FILE *motion_log(void)
+{
+    static FILE *f; static int on = -1; static unsigned long long from, last_clock; static double last_t = -1.0; static unsigned copies;
+    if (on < 0) { const char *e = getenv("F117_SCENE_MOTION_LOG"), *a = getenv("F117_SCENE_MOTION_FROM"); if (a) from = strtoull(a, NULL, 0); f = e && *e ? fopen(e, "w") : NULL; on = f != NULL; }
+    if (!on) return NULL;
+    unsigned long long clock; double t; rerun_copy_place(&clock, &t);
+    if (clock < from || (copies >= 400 && !motion_only())) { if (copies >= 400) fflush(f); return NULL; }
+    if (clock != last_clock || t != last_t) { last_clock = clock; last_t = t; copies++; fprintf(f, "copy %llu %.5f\n", clock, t); }
+    return f;
+}
+static void motion_scene(const remaster_frame *fr, const machine_t *m)
+{
+    FILE *f = motion_only() ? NULL : motion_log();
+    if (!f) return;
+    const uint16_t ds = m->cpu.seg[S_DS];
+    fprintf(f, "v %02X %u %u %u", peek16(m, ds, 0xC0A6) & 0xFFu, peek16(m, ds, 0x2DEE), peek16(m, ds, 0x2DF0), peek16(m, ds, 0x2DF2));
+    for (int i = 0; i < 9; i++) fprintf(f, " %d", (int16_t)peek16(m, ds, (uint16_t)(0x49BE + 2 * i)));
+    fputc(10, f);
+    static F117_TLS uint8_t nth[1024];
+    memset(nth, 0, sizeof nth);
+    uint32_t object = ~0u;
+    for (size_t i = 0; i < fr->n; i++) {
+        const remaster_prim *p = &fr->prim[i];
+        if (!p->n) continue;
+        const uint32_t o = p->owner >> 12; const unsigned md = p->model & 1023u;
+        if (o != object) { object = o; if (nth[md] < 255) nth[md]++; }
+        if (p->v[0].z > 0x10000) fprintf(f, "p %u %u %u %u %d %d %d %g\n", md, p->face, p->mesh_item, nth[md], p->v[0].x, p->v[0].y, p->v[0].z, p->inv_depth_scale);
+    }
+}
+int remaster_live_places_wanted(void) { return getenv("F117_SCENE_MOTION_LOG") != NULL; }
+void remaster_live_place(char what, unsigned id, double x, double y, double size)
+{
+    FILE *f = motion_log();
+    if (f) fprintf(f, "o %c %u %.5f %.5f %.5f\n", what, id, x, y, size);
+}
+/* R153: the right display's camera picture is the game's own drawing, on the fine grid (hires.c) but from places in whole units: the ground against its camera, and the
+ * target, which stands on the camera's axis. Its models get here (120A:0317, the translation [7CD2] just made from the place and the view's basis [7B28]) and take what
+ * rounding had dropped, before the game turns the corners. */
+void remaster_live_mfd_pose(remaster_live *r, machine_t *m)
+{
+    if (!r || !r->camera_mfd || !r->replay_copy || !r->pending) return;
+    const uint16_t ds = m->cpu.seg[S_DS];
+    int32_t t[3], add[3];
+    for (int k = 0; k < 3; k++) t[k] = (int32_t)(peek16(m, ds, (uint16_t)(0x7CD2 + 4 * k)) | (uint32_t)peek16(m, ds, (uint16_t)(0x7CD4 + 4 * k)) << 16);
+    double unit[3] = { 0, 0, 0 };                                      /* a unit along each of the view's axes */
+    for (int k = 0; k < 9; k++) { const double w = (int16_t)peek16(m, ds, (uint16_t)(0x7B28 + 2 * k)); unit[k % 3] += w * w; }
+    for (int k = 0; k < 3; k++) unit[k] = sqrt(unit[k]);
+    if (!rerun_mfd_exact()) { /* only logged */
+    } else if (r->mfd_axis > 0.0 && !memcmp(r->position, r->mfd_at, sizeof r->mfd_at) &&
+        fabs((double)t[0]) <= 4.0 * unit[0] && fabs((double)t[1]) <= 4.0 * unit[1] && fabs(fabs((double)t[2]) - r->mfd_axis * unit[2]) <= 8.0 * unit[2]) {
+        t[0] = t[1] = 0; t[2] = (int32_t)llround(t[2] < 0 ? -r->mfd_axis * unit[2] : r->mfd_axis * unit[2]);
+    } else {
+        model_camera_correction(m, r->pending_camera_offset, add);
+        for (int k = 0; k < 3; k++) t[k] = (int32_t)((uint32_t)t[k] + (uint32_t)add[k]);
+    }
+    for (int k = 0; k < 3; k++) { poke16(m, ds, (uint16_t)(0x7CD2 + 4 * k), (uint16_t)t[k]); poke16(m, ds, (uint16_t)(0x7CD4 + 4 * k), (uint16_t)((uint32_t)t[k] >> 16)); }
+    FILE *f = motion_only() ? NULL : motion_log();
+    if (f) fprintf(f, "m %u %d %d %d %d %d %d\n", (unsigned)r->model, r->position[0], r->position[1], r->position[2], t[0], t[1], t[2]);
 }
 
 /* A model's primitives from `first` are in the frame: shrink them about the object's origin when it was drawn at a coarser scale than its own ring
@@ -3144,14 +3262,13 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
         r->bank = peek16(m, m->cpu.seg[S_DS], 0x8590);
         r->origin[0] = (int16_t)peek16(m, m->cpu.seg[S_DS], 0x8602);
         r->origin[1] = (int16_t)peek16(m, m->cpu.seg[S_DS], 0x8604);
+        r->origin[2] = !r->replay_copy || !g_mac_camera ? 0 : peek16(m, m->cpu.seg[S_DS], 0xC0A6) < 0x44 ? 108 : 240;
         r->window[0] = (int16_t)peek16(m, m->cpu.seg[S_DS], 0x85FA);
         r->window[1] = (int16_t)peek16(m, m->cpu.seg[S_DS], 0x85FC);
         r->window[2] = (int16_t)peek16(m, m->cpu.seg[S_DS], 0x85FE);
         r->window[3] = (int16_t)peek16(m, m->cpu.seg[S_DS], 0x8600);
         for (int i = 0; i < 3; i++) r->position[i] = (int16_t)peek16(m, ss, (uint16_t)(sp + 6 + 2 * i));
         r->pending_air = 0; r->pending_air_id = 0; r->pending_air_unit = -1;
-        for (unsigned a = 0; a < r->nair; a++)              /* R102: an aircraft's model: the first placement of this model not yet drawn */
-            if (r->air_place[a].model == r->model && r->air_place[a].id > 0) { r->pending_air = r->air_place[a].depth; r->pending_air_id = r->air_place[a].id; r->pending_air_unit = r->air_place[a].unit; r->air_place[a].id = 0; break; }
         r->pending_inv_depth = 1.0;
         r->pending_shrink = 0;
         r->pending_terrain = 0;
@@ -3171,6 +3288,9 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
                 r->pending_shrink = r->units[u - 1].shrink;
                 r->pending_terrain = r->units[u - 1].terrain;
                 r->pending_projectile = r->units[u - 1].projectile;
+                if (r->units[u - 1].air_id > 0) {           /* R102: an aircraft's model. By its place (R162): by the model's number alone two aircraft of one type side by side took each other's dot */
+                    r->pending_air = r->units[u - 1].air_depth; r->pending_air_id = r->units[u - 1].air_id; r->pending_air_unit = r->units[u - 1].air_unit; r->units[u - 1].air_id = 0;
+                }
                 memcpy(r->pending_camera_offset, r->units[u - 1].camera_offset, sizeof r->pending_camera_offset);
                 r->pending_found = 1;
                 break;
@@ -3186,6 +3306,8 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
         if (r->pending && m->mem[(((uint32_t)m->cpu.seg[S_DS] << 4) + 0x7D8E) & 0xFFFFF]) {
             r->pending = 0;                                 /* orthographic ([7D8E] not zero): a map tile, not part of the 3D view */
             r->ortho_skipped++;
+        } else if (r->pending && r->camera_mfd && r->replay_copy) {
+            r->pending = 0;                                 /* the right display's picture is the game's own drawing: nothing reads its scene */
         } else if (r->pending) {
             r->pending = 0;
             {   /* F117_UNIT_LOG=FROM (diagnostic; count its LOST lines): a model of the 3D view drawn without its placement would get the wrong distance (R131) */
@@ -3284,15 +3406,15 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
             r->units[u].terrain = peek16(m, ss, sp) == 0x06A6 || peek16(m, ss, sp) == 0x075E;
             memset(r->units[u].camera_offset, 0, sizeof r->units[u].camera_offset);
             const unsigned caller = peek16(m, ss, sp);
-            r->units[u].projectile = 0;
+            r->units[u].projectile = 0; r->units[u].air_id = 0;
             if (caller == 0xBC59 && peek16(m, ss, (uint16_t)(m->cpu.r[R_BP] + 2)) == 0x9B11) {   /* BB0D from the aircraft loop: the aircraft's own model (9B0E; 9CA5 is its shadow) */
                 int id = 0, unit = -1;
                 const int depth = rerun_air_hold_take(&id, &unit);
-                if (id > 0 && r->nair < 32) { r->air_place[r->nair].model = peek16(m, ss, (uint16_t)(m->cpu.r[R_BP] + 4)); r->air_place[r->nair].depth = depth; r->air_place[r->nair].id = id; r->air_place[r->nair].unit = unit; r->nair++; }
+                if (id > 0) { r->units[u].air_depth = depth; r->units[u].air_id = id; r->units[u].air_unit = unit; }
             }
             {   static int alog = -1; if (alog < 0) alog = getenv("F117_AIR_SWAP_LOG") != NULL;
                 if (alog && caller == 0xBC59 && peek16(m, ss, (uint16_t)(m->cpu.r[R_BP] + 2)) == 0x9B11) {
-                    fprintf(stderr, "[air-swap] clock %llu place model %u, %u aircraft placed; bank %04X model %u at %d %d %d shift %d; levels", (unsigned long long)m->cpu.icount, peek16(m, ss, (uint16_t)(m->cpu.r[R_BP] + 4)), r->nair,
+                    fprintf(stderr, "[air-swap] clock %llu place model %u, unit %d; bank %04X model %u at %d %d %d shift %d; levels", (unsigned long long)m->cpu.icount, peek16(m, ss, (uint16_t)(m->cpu.r[R_BP] + 4)), r->units[u].air_id > 0 ? r->units[u].air_unit : -1,
                             (unsigned)r->units[u].bank, (unsigned)r->units[u].model, r->units[u].position[0], r->units[u].position[1], r->units[u].position[2], shift);
                     const uint8_t *bk = m->mem + ((uint32_t)r->units[u].bank << 4);
                     if (((uint32_t)r->units[u].bank << 4) + SCENE_SEGMENT <= 0x100000 && r->units[u].model < (unsigned)(bk[0] | bk[1] << 8)) {
@@ -3319,14 +3441,29 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
                     const uint16_t at = (uint16_t)(bp + 8 + 4 * axis);
                     view[axis] = peek16(m, ss, at) | (uint32_t)peek16(m, ss, (uint16_t)(at + 2)) << 16;
                 }
-                double frac[3]; rerun_eye_frac(frac);
+                double frac[3]; if (r->camera_mfd) rerun_mfd_frac(frac); else rerun_eye_frac(frac);
                 remaster_ring_camera_offset_frac(view, frac, ring, r->units[u].camera_offset);
+            } else if (caller == 0xBCED && r->camera_mfd) {               /* BC5F: a fire or a blast in the right display's picture, in scene units from its camera */
+                double frac[3]; rerun_mfd_frac(frac);
+                r->units[u].camera_offset[0] = -frac[0]; r->units[u].camera_offset[1] = -frac[2]; r->units[u].camera_offset[2] = frac[1];
+                rerun_mfd_puff(m, r->units[u].camera_offset);
+            } else if ((caller == 0xC2B6 || caller == 0xC1D6) && r->camera_mfd) {     /* BCEF: the target itself, (distance / 16 + 400) * 4 units along the line of sight, halved per step of its zoom */
+                const uint16_t bp = m->cpu.r[R_BP];
+                const unsigned zoom = peek16(m, ss, (uint16_t)(bp + 0x14));
+                const double reach = rerun_mfd_reach();
+                r->mfd_axis = 0.0;
+                if (peek16(m, ss, (uint16_t)(bp + 0x12)) < 2 && zoom < 8) {
+                    r->mfd_axis = (reach >= 0.0 ? (reach / 16.0 + 400.0) * 4.0 : (double)peek16(m, ss, (uint16_t)(bp - 0x14))) / (1u << zoom);
+                    memcpy(r->mfd_at, r->units[u].position, sizeof r->mfd_at);
+                }
             } else if (caller == 0xBC59) {
                 /* R108: a model BB0D places (aircraft, flare, weapons) is placed against the copy's eye in whole units as well; its units are the ring's
                  * with BB0D's own shift (inv_depth 2^shift: 64 / 2^shift scene units a unit, as a ring's 4^(ring-1) with inv_depth 4^(4-ring)).
                  * F117_EYE_FRAC_BB0D=-1 flips its sense (test), 0 leaves it out. */
                 static int bb = 2; if (bb == 2) { const char *e = getenv("F117_EYE_FRAC_BB0D"); bb = e ? atoi(e) : 1; }
-                double frac[3]; rerun_eye_frac(frac);
+                double frac[3], own[3]; rerun_eye_frac(frac);
+                rerun_model_frac(m, peek16(m, ss, (uint16_t)(m->cpu.r[R_BP] + 2)), m->cpu.r[R_BP], own);      /* R152: less the model's own part of a unit */
+                for (int a = 0; a < 3; a++) frac[a] -= own[a];
                 const double k = bb * ldexp(1.0, shift - 6);
                 r->units[u].camera_offset[0] = -frac[0] * k;
                 r->units[u].camera_offset[1] = -frac[2] * k;
@@ -3367,7 +3504,8 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
     } else if (k == 2) {                                    /* the per-frame draw routine: the last frame is complete */
         rerun_prof_mark(1);
         clip_audit(&r->frame, m->cpu.icount);
-        r->nunits = 0; r->nair = 0; r->air_frame++;
+        if (r->replay_copy && !r->camera_mfd && !r->map_pass && r->frame.n > 50) motion_scene(&r->frame, m);
+        r->nunits = 0; r->air_frame++;
         {   static int diag = -1;
             if (diag < 0) diag = getenv("F117_HUD_ORDER") != NULL;
             if (diag) fprintf(stderr, "[hud-order] clock %llu: %zu primitives, HUD pass after %ld\n", (unsigned long long)m->cpu.icount, r->frame.n, r->hud_at);
@@ -3402,7 +3540,7 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
                 remaster_frame_copy *c = g_live_ring[g_live_ring_steps % 8];
                 if (!c) c = g_live_ring[g_live_ring_steps % 8] = remaster_frame_copy_new();
                 if (c->cap < r->frame.n) { remaster_prim *q = remaster_prim_realloc(c->prim, r->frame.n); if (q) { c->prim = q; c->cap = r->frame.n; } }
-                if (c->cap >= r->frame.n) { memcpy(c->prim, r->frame.prim, r->frame.n * sizeof *c->prim); c->n = r->frame.n; c->origin[0] = r->origin[0]; c->origin[1] = r->origin[1]; g_live_ring_steps++; }
+                if (c->cap >= r->frame.n) { memcpy(c->prim, r->frame.prim, r->frame.n * sizeof *c->prim); c->n = r->frame.n; memcpy(c->origin, r->origin, sizeof c->origin); g_live_ring_steps++; }
             }
         }
         if (validate_on() && r->frames == 40) report_validation(r);
@@ -3423,9 +3561,10 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
                 fprintf(stderr, "[frame-hash] clock %llu prims %zu hash %016llx complete %d fields %llx %llx %llx %llx %llx %llx\n", (unsigned long long)m->cpu.icount, r->frame.n, (unsigned long long)h, r->frame_complete, (unsigned long long)hf[0], (unsigned long long)hf[1], (unsigned long long)hf[2], (unsigned long long)hf[3], (unsigned long long)hf[4], (unsigned long long)hf[5]);
             }
         }
-        if (!r->camera_mfd && r->deferred) {    /* the completed frame is staged: the main thread commits it when the worker is idle */
+        if (r->camera_mfd || r->map_pass) {      /* not the view: the view's own frame stays */
+        } else if (r->deferred) {               /* the completed frame is staged: the main thread commits it when the worker is idle */
             stage_frame(r);
-        } else if (!r->camera_mfd) {            /* the completed frame becomes the one a composite uses */
+        } else {                                /* the completed frame becomes the one a composite uses */
             remaster_frame tmp = r->done; r->done = r->frame; r->frame = tmp;
             memcpy(r->done_band, r->band_rec, sizeof r->done_band);
             r->done_have_band = r->have_band; r->have_done = r->done.n > 0;
@@ -3441,7 +3580,12 @@ int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k)
             const uint16_t ds = m->cpu.seg[S_DS], view = peek16(m, m->cpu.seg[S_SS], (uint16_t)(m->cpu.r[R_SP] + 2));
             /* VGAME BCEF draws the camera MFD into [4070] and blits it into the cockpit.
              * Keep its guest drawing in the picture layer and publish only the main scene. */
-            r->camera_mfd = view && view == peek16(m, ds, 0x4070);
+            r->camera_mfd = view && view == peek16(m, ds, 0x4070); r->mfd_axis = 0.0;
+            /* R166: the moving map's redraw (11A8, into the block [4058]) begins with the same routine. Its scene holds nothing (map tiles are left out),
+             * and taken for the view's it blew out every light and building for a step at each redraw: TAC to MAP, zoom, the jet leaving the map's window. */
+            static int map_apart = -1; if (map_apart < 0) { const char *e = getenv("F117_MAP_PASS"); map_apart = !(e && atoi(e) == 0); }      /* F117_MAP_PASS=0: as before */
+            r->map_pass = map_apart && view && view == peek16(m, ds, 0x4058);
+            if (!r->camera_mfd && !r->map_pass) rerun_main_view(m);
             int n = 0;
             r->band_rec[n++] = BAND_REC_VERSION;
             r->band_rec[n++] = view;
@@ -3623,6 +3767,7 @@ unsigned long long remaster_live_done_fingerprint(const remaster_live *r)
     }
     for (int i = 0; i < BAND_REC_BASE; i++) FP(r->done_band[i]);
     FP(r->done_have_band); FP(r->done_complete); FP(r->done_origin[0]); FP(r->done_origin[1]);
+    if (r->done_origin[2]) FP(r->done_origin[2]);
     for (int i = 0; i < 4; i++) FP(r->done_window[i]);
 #undef FP
     return h;
@@ -3657,7 +3802,7 @@ int remaster_live_done_clone(const remaster_live *r, remaster_frame_copy *out)
     }
     memcpy(out->prim, r->done.prim, r->done.n * sizeof *out->prim);
     out->n = r->done.n;
-    out->origin[0] = r->done_origin[0]; out->origin[1] = r->done_origin[1];
+    memcpy(out->origin, r->done_origin, sizeof out->origin);
     memcpy(out->band, r->done_band, sizeof out->band); out->have_band = r->done_have_band; memcpy(out->window, r->done_window, sizeof out->window);
     out->complete = r->done_complete; out->hud_at = r->done_hud_at;
     memcpy(out->cam, r->done_cam, sizeof out->cam); out->have_cam = r->done_have_cam;
@@ -3674,7 +3819,7 @@ int remaster_live_done_take(remaster_live *r, remaster_frame_copy *out)
     remaster_prim *tp = out->prim; const size_t tc = out->cap;
     out->prim = r->done.prim; out->cap = r->done.cap; out->n = r->done.n;
     r->done.prim = tp; r->done.cap = tc; r->done.n = 0; r->have_done = 0;
-    out->origin[0] = r->done_origin[0]; out->origin[1] = r->done_origin[1];
+    memcpy(out->origin, r->done_origin, sizeof out->origin);
     memcpy(out->band, r->done_band, sizeof out->band); out->have_band = r->done_have_band; memcpy(out->window, r->done_window, sizeof out->window);
     out->complete = r->done_complete; out->hud_at = r->done_hud_at;
     memcpy(out->cam, r->done_cam, sizeof out->cam); out->have_cam = r->done_have_cam;

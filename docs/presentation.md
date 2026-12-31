@@ -471,6 +471,11 @@ visible coastline motion. Evidence: `D:/f117-gate/present-v2/world-lines`.
 
 ## The state-driven HUD
 
+**This section is about `--present replay` and `--present interp`.** Enhanced and Remastered make their pictures between the steps by running the game's own drawing code on a copy, so
+there only what the copy's state moves can glide (`nudge` in `src/present/rerun.c`): the heading and altitude scales, the pitch ladder, the map arrow and the attitude ball. In Remastered the rest
+glides too since 30 December 2026 (R155 in [owner-issues.md](owner-issues.md); `F117_GLIDE_INSTRUMENTS=0` turns it off): the copy works out the exact place of each symbol and the HUD's overlay draws it
+there. What glides and what does not, view by view: [motion-ledger.md](motion-ledger.md). Measure with `tools/hud_motion.py` and `tools/scene_motion.py`.
+
 At N > 1 the HUD is drawn from the game's state at fine-pixel precision, and the state is interpolated between logic
 steps. The original rounds every HUD item to whole cells before it calls the library (the ladder's rungs by up to 5
 cells), so a picture built from its calls jitters at 4K however it is interpolated. N = 1 is unchanged: the original's
@@ -603,6 +608,24 @@ bus or guest memory change under both timing profiles. 10 band-live checks pass.
 horizon-height second differences fall from RMS about 3.3 to 0.4 fine pixels; strike, all band edges 3.67 to 1.26
 (these include logic-step changes and camera acceleration). Evidence: `D:/f117-gate/present-v2/band-finish`.
 
+## The smooth sky in Enhanced
+
+The game paints the sky and the ground as sixteen flat stripes each. Water is ground recoloured: OR 80h makes 70h-7Fh into
+F0h-FFh (deep), AND EFh makes it 60h-6Fh (shallow), both make E0h-EFh. Remastered shades all of them: the edge between two
+stripes takes the mean of their colours and the colour runs evenly across each (`band_palette.h` for the water). Enhanced does the
+same since R145, after its picture is finished and still made of colour numbers (`sky_smooth.c`):
+
+- The stripes' edges are parallel, so one table over the distance from the horizon gives every colour. It is built for each
+  picture from the stripes that picture was drawn with (`sky_bands`, kept with every step and in-between picture).
+- A sky or ground pixel is one the stripes themselves left, by its origin tag; Enhanced therefore keeps the tag plane, as
+  Remastered does. A water pixel has the very number the stripe at its place would have as water.
+- The Macintosh picture has no tags: its sky and ground are found by number too, without the cockpit's two displays. The stripes'
+  corners are read from the Macintosh program as it paints them (`mac_flight_stripes`).
+- Original keeps the stripes. So do the cockpit's camera pictures and the detail levels below 3, in Remastered too.
+
+At 4K a picture that is all sky costs 4.5 ms on one thread, against 2.1 ms before, and one without sky 1.1 ms; four threads share
+it. `F117_SKY_SMOOTH=0` shows the stripes again, for comparing.
+
 ## Stage 3: interpolation between logic frames
 
 This is the `--present interp` mode, and the fallback when a `rerun` copy fails. `tools/interp_frame.py LOG`
@@ -645,6 +668,38 @@ leaving, a vertex count changed by more than a tenth, a model drawn as one chunk
 explosion); a clip status that differs (an edge crossing the window or the near plane between steps); an HUD group
 that changes size; every `T`, `S`, `W`, `C`, `H` and `D` record. Numbers and text change at the middle and target
 boxes jump (`D:/f117-gate/p3-stage3/png`). Pairing is frozen by the owner's decision; `rerun` avoids it.
+
+## Day and night
+
+Read from the code and checked in pictures, 29 December 2026. A flight has a *mission* (day or night, fixed before take-off) and a *light*
+(how bright it is now). Always state both.
+
+| | Day mission (`DS:368A` = 0) | Night mission (`DS:368A` = 1) |
+| --- | --- | --- |
+| Take-off time | 06:00 to 08:08 | 18:00 to 20:08 |
+| Colours it starts from | the **night** table (`DS:1C4A`), moved 0 to 30 steps toward day | the dusk table (`DS:194A`), moved 0 to 30 steps toward night |
+| Colours it moves toward | the day table (`DS:164A`), at most 59 steps away | the night table, at most 12 steps away |
+| Looks like | a violet, almost night-dark sky; then dawn; blue sky and bright ground only at the end | a violet dusk for up to 13 minutes, then night |
+| HUD at the start | green | white (F4 swaps the colours, so later it proves nothing) |
+
+- **Pace.** Each band of colours moves one step every 64 units of the mission clock `DS:9912`, about one a minute. A day mission is in full
+  daylight 31 minutes after an 08:08 take-off and 63 minutes after a 06:00 one. Only one recorded flight has got there.
+- **What decides the mission** (START `508B`-`50E5`). A secret airstrip as either objective is always night. Otherwise a draw of ten: in the
+  Lockheed F-117A 1 in 10 is a day mission, in the MicroProse one 3 in 10. The byte goes to the flight record at +33h; VGAME `00F0`
+  copies it to `368A`.
+- **What decides the light at take-off.** `n = ([E30C] + [E31E]) & 15`, kept in the high byte of `98A0`: `n` x 8.5 minutes on the clock and
+  `2n` steps of colour (VGAME `4973`). Training flights have been `n` = 2.
+- **What changes it in flight.** The clock (VGAME `4E5F`). In training, Alt+N shows the full day or night table at once and stops the
+  stepping (`43DC` = 1).
+- **What does not.** The time shown on the clock: Home and End on the waypoint page move it by two minutes, but a band steps only when the
+  clock's low six bits land on its phase, so 11:31 can still look like dawn. Nor the theatre, the file's name or a dark picture.
+- **Read it** from a memory dump (`F117_DUMP_RAM`): `368A`, `98A0`, `9912`, and how far the table at `104A` is from its target. Then look at the picture.
+
+| Recorded flight | Mission and light |
+| --- | --- |
+| `D:/F117A-Scratch-Files/r47-day/pilot-daylight-ffe84457` | day; near night at 3.2 G, dawn to 4.3 G, blue sky from there, all colours at full daylight by 9.4 G in the air (its clock was moved by hand). Replay with `--fix none` and AdLib effects off, or it flies differently |
+| sessions `20261107-223638`, `20261216-124458`, `20261101-212451`, `20261102-154150`, first flight of `20261217-160831` | day, but before sunrise from start to end (4 to 9 of 59 steps) |
+| `renderer-bench/session-20261103-154444`, `airair_type7`, `secret_airstrip_return` and the other sampled sessions | night |
 
 ## The rerun mode: in-between pictures drawn by the original
 
@@ -1008,6 +1063,26 @@ requests that reach geometry agree with original-byte execution, as do 2,330 cam
 205 reachable detail variants in controlled fixtures. Material commands are decoded but not rendered; pose
 preparation is not independent. Evidence: `D:/f117-gate/present-v2/scene`.
 
+## The Macintosh night colours
+
+`--mac-palette yes` (the default; *Mac night colours* in the menu; `F117_MAC_PALETTE=0` in the environment turns it off and the gate
+pins it off) shows the flight in the colours of the Macintosh version, in all three presentations. R144, 29 December 2026.
+
+- **What the Macintosh does.** Its three time-of-day tables (day, dusk, night) and its theatre colours are the DOS game's, byte for
+  byte. Before use, its set-up (2.3.2, `CODE 2:0580C`) halves most of the dusk and night ones: `value * 50 / 100` on the six-bit
+  value, for entries 50h-97h and F0h-FFh and for the theatre rows 70h-7Fh and A0h-AFh (the latter not in theatre kind 2,
+  `[0D47]`). The day table stays. Both step from one table to the next exactly as in DOS
+  ([day and night](#day-and-night)). Averaged over the colours that change, a night settles at 60% of the DOS brightness; a day mission
+  begins its dawn at 60 to 96% (06:00 to 08:08) and ends in the same full daylight.
+- **What we do.** `src/present/mac_palette.c` works from the player's own DOS tables; no Macintosh file is needed. It finds how many steps each band has taken
+  and gives the Macintosh's colour after as many. Only the colours put on the screen change: the machine, its palette and every
+  comparison of palette entries stay as they are. Values go out as `v << 2` (the Macintosh's scaling, so white is 252 of 255).
+- **What keeps the DOS colours.** Entries 00h-4Fh (the DOS cockpit's own art, which the Macintosh replaced), 50h-5Fh (the
+  explosions: full brightness in both), flashes, menus, and any palette that is on neither path.
+- **Proof.** `tools/mac_palette_check.py` runs the Macintosh program's own 68000 code in an emulator, for both times of day, all theatre kinds, every
+  start time and into the night, and compares entries 60h-FFh: 2,448,000 colours in 102 flights, 0 differ. It needs the
+  owner's copy, so CI runs `test_mac_palette` (made-up tables) instead.
+
 ## Extended cockpit: the side views in a wide window
 
 Remastered only (Original and Enhanced are 4:3). `--extended-cockpit yes|no` (`extended-cockpit` in the menu and `f117a.ini`;
@@ -1065,8 +1140,8 @@ These are correctness checks; they do not establish physical refresh or the look
   the owner has no convenient way to test above 60 Hz.
 - **`interp`.** Batch pairing covers 86-99% of painted polygons in six of the seven study windows (30% in the night
   take-off roll), but unpaired shapes switch and wrongly paired ones deform; pairing is frozen.
-- **Things that are not smooth** (explosions, tracers, discrete HUD readouts, a cut between views) are left alone:
-  held, or switched on the logic frame.
+- **Things that are not smooth** in `interp` (explosions, tracers, discrete HUD readouts, a cut between views) are left
+  alone: held, or switched on the logic frame. Remastered is another matter: [motion-ledger.md](motion-ledger.md).
 - **The wall.** If the original's rasteriser depends on state not in the draw list (a clip window held in a register,
   a dither phase), the replay misses pixels; that says what else to record, not that the method fails.
 - **Remaining geometry fallbacks.** One extreme clipping-arithmetic case (air-to-air), polygons whose geometry does

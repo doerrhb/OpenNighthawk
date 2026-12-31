@@ -979,15 +979,13 @@ this project did not build. Not scored by `tools/progress.py` (owner, 15 Oct 202
       need hardware or a person this project does not have; the testable parts
       stay in Stages 3 and 4 and are measured here (long flights, constrained
       cores as a labelled proxy, playback-clock tuning). Not scored.
-- [ ] **Planned: Macintosh-version graphics and improvements in OpenNighthawk** (owner, 24 Oct 2026; promoted from "Maybe" to the Phase 3 to-do list by the owner, 10 Nov 2026: the cockpit and the other Mac graphics).
-      Anything the 1994 Mac port adds that is worth offering, read at run time from the player's own Mac
-      copy and never shipped: its 640x480 and 512x384 art (cockpit, maps, screens), its scrolled-tape HUD
-      as a HUD style, its digitised effects, music and word-by-word speech (beyond the planned sound-board
-      column), and its other presentation changes. The game's logic stays DOS's in every mode; Mac-only
-      behaviour is a switchable option at most. What is known: [other-versions.md](other-versions.md).
-      An oracle to verify Mac behaviour, if one is needed, would start from Snow (open source, MIT,
-      emulates the Mac II with its colour cards) with MAME as a second reference; it needs the owner's
-      Mac II ROM. Not scored.
+- [x] **The Macintosh version's graphics in flight** (owner, 24 Oct and 10 Nov 2026; asked for on 29 Dec, R144). Done:
+      [the night colours](presentation.md#the-macintosh-night-colours) (on by default, no Macintosh files
+      needed) and [the cockpit, instruments and head-up display](mac-graphics.md) (off by default, drawn by the player's own
+      Macintosh copy) in all three presentations. The owner wants the flight only: the briefing, the hangar and the other screens
+      stay DOS (29 Dec). The game's logic stays DOS's in every mode. Merged 30 Dec, released in `v2026.12.31`. Not scored.
+- [x] **The Macintosh program compared with DOS, routine by routine** (owner, 29 Dec 2026, R151; done 30 Dec): [the audit](mac-audit.md), all 898
+      routines of 2.1.0 and all 972 of 2.3.2, differences M1 to M41 and U1 to U7. The owner then picks which, if any, become options. Not scored.
 - [ ] **Planned: realistic lighting, after the PixelWings mod** (owner, 9 Nov 2026; promoted from "Maybe" to the Phase 3 to-do list by the owner, 10 Nov 2026; not started, not scored yet).
       The community mod "F-117A - Cockpit & Palette Mod 1.1" by PixelWings
       ([page](https://pixelwings.org/f117.dir/f117a.htm); write-up:
@@ -1015,12 +1013,22 @@ this project did not build. Not scored by `tools/progress.py` (owner, 15 Oct 202
       and twilight/night sky gradient) driven by the mission's actual date, time of day, and theatre latitude/longitude
       (relying on Q18's date-rollover fix so campaign dates stay valid), combined with an open-source night-sky generator
       or ephemeris library (permissive licence, code-only provenance). Make this opt-in for Remastered.
+      **The sun, and one style for sun and moon** (owner, 29 Dec 2026). The plan now covers both.
+      Their positions, the moon's phase and the moments of rising and setting come from the mission's date, time and theatre, as above.
+      Their look is the game's: a flat disc (the moon lit only over its phase) in colours of the game's own palette for that
+      time of day, with no glare, halo or photographic texture. Clouds, mountains and everything else in front hide them.
       Draw the sky behind the existing clouds in Libya, the Persian Gulf and the Middle East.
       These are scenery plates at 8,192 and 10,240 scene units. Their E4h and E8h colours
       already fade with the palette. Avoid darkening them twice or adding duplicate cloud cover.
       Check star and moon occlusion from below, between and above the plates, including
       a theatre without clouds as a control. Keep clouds visual only, with no effect on
       detection, collision or mission state.
+- [ ] **Under consideration: retire the Enhanced presentation** (owner, 30 Dec 2026, 17:36: "I'm considering sunsetting the Enhanced mode. Feels like a middle
+      ground that no one would actually want."). Not decided, nothing removed. Original and Remastered would stay. To settle first: what a saved
+      `presentation = enhanced` becomes; whether anything only Enhanced offers (the 1991 picture with smooth motion) should live on as an option of Original;
+      and which code, tests, gate baselines, menu entries and documents go with it. Until it is decided, no new work on Enhanced alone.
+- [ ] **Under consideration: native Linux and macOS versions** (GitHub issue #9, R163). What it needs, in which order, and the risks: [Linux and macOS](porting.md).
+      The owner decides whether to start.
 - [x] **Realistic terrain masking** (asked by the owner 21 Dec 2026, approved 24 Dec 16:56, not scored).
       A setting in which mountains really block radars, heat-seekers and pilots' eyes, for both sides. Setup explains it and asks,
       with "on" as the answer for players who are unsure. What it does, how it was checked and what it changes: [terrain-masking.md](terrain-masking.md).

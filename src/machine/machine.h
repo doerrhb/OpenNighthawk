@@ -160,6 +160,10 @@ typedef struct {
     int valid;
 } machine_weapon_accel;
 
+typedef struct { int16_t from; uint16_t at; int set; } machine_stage;        /* D210: the stage before the last step, and the picture counter of that step */
+typedef struct { uint16_t x, y; int32_t left[2]; } machine_missile;          /* D218: a missile's place, and what its whole map units leave over, in 1/65536 */
+typedef struct { uint16_t at, roll, pull; } machine_push;                    /* D214: the last push of turbulence, and the picture counter it was used at */
+
 struct machine {
     cpu_t    cpu;
     uint8_t *mem;
@@ -167,6 +171,9 @@ struct machine {
 
     machine_weapon_sweep fix_weapon_sweep[8];
     machine_weapon_accel fix_weapon_accel[8];
+    machine_stage fix_stage[2];      /* bay doors, landing gear */
+    machine_push fix_push;
+    machine_missile fix_missile[12];
     frame_pacer fix_real_pacer;
     unsigned sim_hz;                 /* D1REAL: zero/8 is legacy, app defaults to 15 */
 
@@ -209,10 +216,10 @@ struct machine {
      * trap_on in the run loops, and only when exec_hook_n is not zero. */
 /* The live machine keeps up to twelve host hooks. The speculative
  * presentation copy needs additional addresses for its own render hooks
- * (aircraft, scenery, projectiles, the deferred list's two) without
+ * (aircraft, scenery, projectiles, the deferred list's two, the exact camera's two, the right display's one, the exact turns' one) without
  * consuming live slots. */
 #define EXEC_HOOKS_LIVE_MAX 12   /* 8 until 16 Dec 2026: the hybrid sound's four Mac-only moments (main.c) */
-#define EXEC_HOOKS_MAX (EXEC_HOOKS_LIVE_MAX + 5)
+#define EXEC_HOOKS_MAX (EXEC_HOOKS_LIVE_MAX + 28)
     uint8_t  exec_hook_n;
     struct { uint16_t cs, ip; } exec_hook[EXEC_HOOKS_MAX];
     uint16_t trap_cs, trap_ip, trap_sp;

@@ -9,7 +9,7 @@ recompiled code is the original's machine code translated instruction for
 instruction, so it does what the original did, defects included. That is
 what 1:1 parity means. Fixes are switchable patches layered on top (see
 [How a fix attaches](#how-a-fix-attaches)). The app's normal play enables all
-118 fixes (120 registered including the `QUIZ` and `TERRAIN` options, Q11, D6, D8 and D189 retired), including the D1REAL timing and D1PROX
+137 fixes (139 registered including the `QUIZ` and `TERRAIN` options, Q11, D6, D8 and D189 retired), including the D1REAL timing and D1PROX
 balance choices (owner's decision, 17 October 2026). In the app,
 `--fixes original` turns them all off and `--fixes recommended` restores the
 set; `--fix none` clears it and a following `--fix ID` selects a subset;
@@ -170,6 +170,26 @@ in the entry. Smaller findings that never got a number are in the plan's [Left a
 | [D196](#d196-four-weapon-names-are-misspelled-in-part-of-the-game) | Confirmed | START, VGAME, END | START and END print "AGM-650 Maverick" and VGAME prints "Fireeye"; VGAME also stores "AGM-86A" and "ISC B-1", but never shows them | `--fix D196` |
 | [D197](#d197-fourteen-towns-are-misspelled-on-the-maps) | Confirmed | START + .WLD | Fourteen towns are misspelled on the maps, in the orders and in the debriefing, such as Stupsk for Slupsk and Pnom Penh for Phnom Penh | `--fix D197` |
 | [D198](#d198-four-theatres-are-paid-with-numbers-from-another-table) | Confirmed | END | The Middle East, Desert Storm, Cuba and Korea have no reward number of their own: their scores are multiplied by numbers for the mission type, so Korea pays less than the Persian Gulf. Vietnam pays no more than easy Libya | `--fix D198` |
+| [D199](#d199-a-wreck-has-white-walls-in-the-macintosh-graphics) | Confirmed: Mac only | Macintosh | With Macintosh graphics the standing walls of a destroyed building in Central Europe are bright white; the DOS game draws them black | `--fix D199` |
+| [D200](#d200-due-west-is-read-as-due-east) | Confirmed in play | VGAME | Turning through exactly due west, the jet sometimes shows and flies due east for one step, and now and then it stays turned round | `--fix D200` |
+| [D201](#d201-key-west-is-missing-from-the-moving-map) | Confirmed | VGAME | On the moving map the land of Key West has the colour of the sea; only its two grey towns and the shallow water round it show | `--fix D201` |
+| [D202](#d202-a-mig-29-hunting-you-rolls-over-and-over) | Confirmed in play | VGAME | A MiG-29 that searches for you where you were last seen, or at a decoy, rolls over and over, always to the right | `--fix D202` |
+| [D203](#d203-aircraft-turn-right-for-a-goal-on-their-left) | Confirmed in play | VGAME | Any other aircraft whose goal lies more than 45 degrees to its left turns right instead, up to 300 degrees round | `--fix D203` |
+| [D204](#d204-radar-dishes-turn-by-the-picture-not-by-time) | Confirmed | VGAME | A radar dish turns by a fixed step for every picture, so it spins faster on a faster machine, and faster still with the map or the target camera on | `--fix D204` |
+| [D205](#d205-straight-up-or-down-the-jet-can-turn-to-another-direction) | Confirmed in play | VGAME | Within about a degree of straight up or straight down, the jet's direction can change by 10 to 180 degrees | `--fix D205` |
+| [D206](#d206-a-shot-down-aircraft-falls-by-the-picture-not-by-time) | Confirmed | VGAME | The wreck of an aircraft you shot down falls by a fixed step for every picture, so faster on a faster machine | `--fix D206` |
+| [D207](#d207-withdrawn-the-autopilot-does-not-rock-the-wings) | Withdrawn: my mistake | VGAME | "On a slow machine the autopilot rocks the wings": the autopilot was off in the flight I read it from | left alone |
+| [D208](#d208-smoke-explosions-and-flames-run-by-the-picture) | Confirmed | VGAME | Smoke, explosions, flames in the target camera and the pulse of the seeker's marks run by the picture, so nearly twice as fast at 15 pictures a second as on a 486DX-33 | `--fix D208` |
+| [D209](#d209-what-blinks-blinks-by-the-picture) | Confirmed | VGAME | Warning lamps, blinking marks and the missile warning's beeps go by the picture: 15 changes a second here, 8 on a 486DX-33 | `--fix D209` |
+| [D210](#d210-gear-bay-doors-ejection-and-short-waits-count-pictures) | Confirmed | VGAME | The landing gear, the bay doors, the ejection seat, the camera's shutter and the pause between two releases take a number of pictures, not a time | `--fix D210` |
+| [D211](#d211-the-cannons-fire-by-the-picture) | Confirmed | VGAME | Your cannon and the enemy's fire by the picture, so faster on a faster machine; and above eight pictures a second your rounds vanish early, at 15 half way | `--fix D211` |
+| [D212](#d212-take-offs-and-resting-radars-go-by-the-picture) | Confirmed | VGAME | How often aircraft take off from the field near you, how long radars rest, and how fast an aircraft raises its nose at take-off count pictures | `--fix D212` |
+| [D213](#d213-your-own-missiles-gain-speed-by-the-picture) | Confirmed | VGAME | Your own missiles gain a unit of speed in every second picture, so they are at full speed sooner on a faster machine | `--fix D213` |
+| [D214](#d214-turbulence-shakes-the-jet-by-the-picture) | Confirmed | VGAME | Turbulence, the lowered gear and damage push the jet anew in every picture, so it shakes faster on a faster machine | `--fix D214` |
+| [D215](#d215-the-rings-of-a-detection-and-the-beacon-grow-by-the-picture) | Confirmed | VGAME | The ring round something just detected and the beacon's ring grow by a pixel a picture, so to 15 pixels here and to 8 on a 486DX-33 | `--fix D215` |
+| [D216](#d216-the-engine-follows-the-throttle-by-the-picture) | Confirmed | VGAME | The engine reaches full thrust in 5.3 seconds here and in 7.2 on a 486DX-33 | `--fix D216` |
+| [D217](#d217-other-aircraft-gain-speed-by-a-cut-number) | Confirmed | VGAME | Other aircraft gain 30 units of speed a second here instead of 40 | `--fix D217` |
+| [D218](#d218-missiles-and-bombs-lose-what-is-cut-from-each-step) | Confirmed | VGAME | A missile or bomb loses part of every step to rounding: at 15 pictures a second a missile of 900 knots is a fifth slower than on a 486DX-33 and one of 500 knots more than a third, and they fly beside their heading | `--fix D218` |
 | [SA-14](#sa-14-infantry-missiles-never-fire) | Confirmed (staged) | VGAME | Enemy troops never fire their SA-14 missiles at you: nothing calls the finished routine | `--fix SA14` |
 | [Q7](#q7-zoomed-view-distance-uses-the-view-limit) | Confirmed (staged) | VGAME | Zoomed views use the frustum limit instead of object distance for detail and far clipping | `--fix Q7` |
 | [Q11](#q11-retired-far-model-positions-wrap-into-the-nearby-scene) | Retired (1 Nov 2026) | VGAME | Model range checks keep the low word of 32-bit offsets. Our fix used a wrong constant and hid every other aircraft and missile. Only the parachute shows the fault, and D162 will repair that | left alone |
@@ -1676,6 +1696,251 @@ still unchecked. The second compares every one with the [Mac code](gameplay-audi
 - **Doubt.** Reading past the end is certain, and so is that Vietnam pays no more than the easiest theatre; why it does is not known. The numbers the authors would have used are not known either: MicroProse's Macintosh releases 2.1.0 and 2.3.2 have the same five numbers and the same mistake (`CODE 7`, checked 26 Dec 2026), and nothing was found online.
 - **Fix.** `--fix D198`, on by default (owner, 26 December 2026: "Yes, fix all of these."). The five newer theatres get the number that the game's own scale gives for their risk: Vietnam, the Middle East and Desert Storm 11, Cuba 10, Korea 12. The first four theatres pay 8, 10, 12 and 13 for risks of 0, 2, 5 and 6, and the opponents' quality 8, 11, 14 and 17 for 0, 3, 5 and 8. Scores there rise by 22% to 38%, so promotions and medals come sooner. Set at END `0x354B`, after the game has read its own number.
 
+### D199. A wreck has white walls in the Macintosh graphics
+
+- **What happens.** With *Mac graphics* on, in Original and Enhanced, some buildings in Central Europe leave a patch of scorched earth with
+  bright white pieces of wall. The owner, 29 December 2026: "Bright white seems wrong for scorched earth. Verify and investigate."
+- **Evidence.** Both releases paint those walls with colour number 0 of the models; the files with the models are the same byte for byte. On DOS
+  number 0 is black. A Macintosh keeps number 0 of its screen white and has its black at 255, and the program's four tables from the models'
+  numbers to the screen's (`EE46`, `F246`, `F046`, `EC46`) turn 0 into 0. They were adapted elsewhere: 0Dh, the flickering
+  colour of fires, became 0Fh, which flickers on the Macintosh.
+- **What else has number 0.** Of the 989 models in the eleven files, one has surfaces with it: this wreck (49h in `CE.3DX`). Six have one or two short
+  lines with it: the same wreck, a pole in the North Cape (20h), and four aircraft (`CU.3DX` 4Ch, `NC.3DX` 4Dh, `STFLT.3DX` 13h, `PHOTO.3DX` 20h). DOS draws
+  them black too. White things have other numbers.
+- **Doubt.** None that it differs from DOS. Whether MicroProse saw it is not known.
+- **Fix.** `--fix D199`, on by default (owner, 29 December 2026: "Ok, make it an optional fix that defaults to on, right?"): number 0 becomes
+  the Macintosh's plain black (`00FF`, which its shading by light leaves alone) in the four tables. Nothing in the DOS program changes, and without Macintosh graphics there is nothing to see. Remastered
+  paints its own world, where the walls were always black; there it only matters in the cockpit's camera picture.
+
+### D200. Due west is read as due east
+
+- **What happens.** While you turn through west, the compass sometimes shows east for one step (an eighth of a second), and in that step
+  the jet moves back east by one step's distance. Mostly it then flies on as before. In about one case of eight it does not: the jet has
+  turned right round, the world ahead is another one, and you fly east.
+- **Evidence.** VGAME `2CB9` turns the jet's rotation matrix into heading, pitch and bank. The arc routines give an angle between north and
+  south on the east side only; `2D43`-`2D51` turns it over to the west when the east-west part `[2D98]` is negative and the north-south part
+  `[2DA4]` is above zero, and another test covers `[2DA4]` below zero. When `[2DA4]` is exactly 0 neither test applies, and C000h (west)
+  stays 4000h (east). `1EB0` then moves the jet by the sine and cosine of that heading. The matrix is still right, so the next step
+  is right again. But after every eighth turn of the matrix (`2C87`) the game makes it anew from the three angles; when that falls into the same
+  step, the wrong heading becomes the real one.
+- **How often.** Flown on 30 December 2026 in the running game, with nothing changed in it and the arrow keys as the only control: 22 flights, 873 passes through west. 15 times the heading
+  was wrong for one step and twice the jet stayed turned round. One step each: heading 269.8, **90.0**, 270.2 degrees; position +73h east instead of -73h; the target's range 18.0, **18.1**, 18.0 km.
+  Turned round for good: 270.2, **90.0**, 89.8, 89.7 degrees and on. The routine alone, started from 63 turning states of the recorded flights with every heading near west, gives
+  7% of the passes on average and 19% at most; it depends on how fast you turn and pitch.
+- **The bank has the same gap.** A bank of exactly 90 degrees to the left reads as 90 to the right (`[2D9C]` = 0 and `[2D9A]` below zero, `2D92`-`2DCB`).
+  Seen by running the routine, not in play.
+- **Enhanced and Remastered.** They draw pictures between the steps and follow the wrong heading out and back: in Enhanced the compass runs through
+  a full circle within a quarter of a second. The outside views were not looked at in these modes.
+- **The Macintosh** asks for the zero first (`12:039AE`-`03BF0`) and also refuses such jumps ([M22](mac-audit.md#rules-that-differ)), so MicroProse corrected it there.
+- **Searched for the same mistake (30 Dec 2026, by reading).** The missing zero test is in `2CB9` only, three times: the heading, the bank, and the heading when the jet points straight up or down.
+  The game's other routines that turn two sides into an angle, VGAME `C702` and START `5743`, ask for the zero first. A fourth, `1452:0063`, is used only by `1452:04D9`, which nothing calls.
+- **Fixed on 30 December 2026** with `--fix D200`, on by default (owner). At `2E1F`, where all ways through `2CB9` meet, a heading or a bank whose part is exactly 0 on the left side is turned over,
+  as the Macintosh does. The third place, the jet straight up or down, is left alone: both versions use the same rule there, and it is wrong in more ways than this one
+  ([D205](#d205-straight-up-or-down-the-jet-can-turn-to-another-direction)).
+- **Checked in the running game.** Thirteen of the recorded flights again: without the fix 17 wrong headings in 586 passes through west, with it none in 386.
+  (The passes are fewer because a flight that is no longer turned round goes elsewhere, and its recorded keys then no longer fit.)
+
+### D201. Key West is missing from the moving map
+
+- **What happens.** Flying home to Key West (Cuba), the moving map shows a bright blue ring of shallow water, two grey town blocks and the base's red mark, but no land:
+  inside the ring the map has the colour of the open sea. Out of the window the island is there, dark green with its lights.
+- **Evidence.** Seen in a player's video (30 December 2026) and drawn again by the original code with the jet moved there, at map zooms 2 to 4. Cuba and Florida are green in the same pictures.
+- **Why.** Models name their colours by a number that a table turns into what is painted. The view has three such tables (`DS:7F90`, `8190`, `8390`), the map its own (`DS:7D90`).
+  Land is number 32h: "leave the ground as it is" in the view, colour 4 (green) on the map. The island (Cuba's model 0) uses number 22h, which in the view turns the sea back into ground
+  (`FE7F`), but which the map's table paints in colour 2 (`FF02`), the very colour of the sea, 31h.
+- **How often.** Once: only this model uses 22h, in one place (map position 304, 464 km).
+- **Searched for the same mistake (30 Dec 2026).** Every scenery model of all nine theatres, at all four levels, was checked for colours that are land in the view and sea on the map. This island is the only one.
+  The table itself is right for the sister number 26h, used at North Cape and in the Persian Gulf: the map paints it like the land it stands for (`FF06`). So 22h is a slip, not a rule.
+- **Fixed on 30 December 2026** with `--fix D201`, on by default (owner): one word, `[7DD4]` = `FF04`, set as the flight program starts (`0030`).
+  Checked in the player's own recording: at the same moment of the flight home (18:47:16) the island under the jet is sea blue without the fix and green with it; nothing else in the picture changes.
+
+### D202. A MiG-29 hunting you rolls over and over
+
+- **What happens.** A MiG-29 keeps rolling to the right, one turn in about 13 seconds, for minutes on end, with nobody near it.
+- **Evidence.** Seen by the owner in a player's video (30 December 2026): a MiG-29 44 km behind the jet, not shot at, climbing steeply and rolling. The original routine
+  `5852`, run alone from a captured flight (no player near, 6 minutes a run), with the enemy alarmed and aircraft within 24 km of the place where the player was last seen: MiG-29s
+  made up to 12 turns at 15 steps a second and up to 18 at 10 steps, all to the right. MiG-23 and F-14 records made up to 3 and 9, the MiG-25 fewer than 2. On patrol, with no
+  alarm, 36 MiG-29s over 10 minutes made none.
+- **Where they hunt.** An alarmed aircraft flies to the place where you were last seen (`[B2CC]`, `[B786]`) or, while a decoy is out (`[39E0]`), to the decoy (`63B4`-`63E7`). Within 400h map units
+  (16 km) of it it starts its dogfight manoeuvres (`5C06`), whether or not you are there.
+- **Why it rolls.** Beyond 90 degrees of bank it is told to level out (`5D1A`-`5D33`), and the change is held to the type's limit by `C67A`. That routine
+  takes a value of -90 degrees or less for one that has wrapped round and answers with the upper limit (`C68F`-`C692`), so an aircraft banked past 90 degrees to the right is
+  turned further right, through upside down, instead of back. To the left it works. It needs a bank past 90 degrees: the MiG-29's limit is 112, among the highest; the others get there only by pulling over the top.
+- **Seen step by step.** Bank 45E6h, wanted 0, change asked -45E6h, change given +500h, and so on to 7FFFh and round.
+- **The same helper** gives the fuel bar its wrong full reading ([D143](#d143-the-fuel-bar-is-full-when-fuel-is-nearly-gone)) and sends aircraft the wrong way round
+  ([D203](#d203-aircraft-turn-right-for-a-goal-on-their-left), with the list of every place that uses it).
+- **Fixed on 30 December 2026** with `--fix D202`, on by default (owner). At `5DC6` the change towards level, or towards a bank to the right, is held by an ordinary limit. It is reckoned without
+  wrapping, so an aircraft always rolls back through level and never on through upside down.
+- **Checked in the player's own recording.** It was replayed twice, the second time with the fix switched on a minute before the MiG-29 starts to roll. Without it the MiG makes four rolling spells of 1.5, 3.3, 2.0 and 1.0 turns within
+  four and a half minutes; with it none.
+
+### D203. Aircraft turn right for a goal on their left
+
+- **What happens.** An aircraft that should turn left by more than 45 degrees turns right instead and goes the long way round. A MiG-23 with its goal 50 degrees to the left turns
+  302 degrees to the right, which takes 40 seconds; with the goal 50 degrees to the right it needs 9. Up to 45 degrees both sides work.
+- **Evidence.** Found on 30 December 2026 while looking for more places with D202's mistake. The original routine `5852`, run alone from a captured flight at 15 steps a second, on patrol
+  towards a field, goals from 150 degrees left to 150 right. MiG-23, MiG-25, MiG-29 and F-14, all flying level, turned right for every goal of 50 degrees or more to the left.
+  Already banked slightly left, the MiG-29 and the Su-27 turned left correctly for 50, 60 and 80 degrees, but not for 100 and 150; the MiG-23 was wrong every time.
+- **In whole flights.** Every computer-flown aircraft was watched at every step of 13 recorded flights, with nothing changed in the game. With the goal 50 to 170 degrees on the left they turned right for
+  933 seconds and left for 72; with the goal on the right, right for 2,827 and left for 20. In a player's own flight of 34 minutes: right for 117 seconds, left for none. (Fighters that are told to
+  hold in a circle, `5D63`, because enough others are already on you, always circle to the right. That is a rule, not this fault, and is not counted.)
+- **Why.** The limiter `C67A` answers a value of -90 degrees or less with the upper limit instead of the lower. The turn passes through it three times: the heading error, held to 45 degrees
+  (`5D47`, wrong from 90 degrees left); twice that as the bank wanted, held to the type's limit (`5D9E`: exactly -90 from 45 degrees left on, wrong for every type whose limit is
+  67 degrees or less); and the change of bank (`5DC6`, wrong for the others unless they are banked left already).
+- **Where it matters.** Patrols and hunters farther than 400h map units (16 km) from their goal steer this way. Inside that distance the dogfight table decides, and its left turns of 90 degrees of bank
+  (35 of 192 entries) pass through `5D9E` and `5DC6` too.
+- **Every place that uses `C67A`** (52 calls) was read, not run: only `5852` (this, and D202) and the fuel bar (D143) can hand it a value of -90 degrees (-16384) or less in a way that shows. The throttle, needles, bars,
+  ammunition and sounds stay far from it. For the map's centre (`84B4`, `84F5`) the odd rule is right: there such a value really is a large one that wrapped. The four calls that steer missiles
+  (`6AE4`, `6AFF`, `6BA9`, `6BC3`) look safe because a weapon steers only while its target is near its nose.
+- **Fixed on 30 December 2026** with `--fix D203`, on by default (owner): the heading error (`5D47`), the bank wanted (`5D9E`) and the change to a bank on the left (`5DC3`) are held by an ordinary limit.
+  In the player's flight the turns to the wrong side fell from 117 seconds to none. In the 13 flights: from 933 to 46 seconds, the moments in which an aircraft rolls from one side to the other, and wrong turns of more than four seconds from 83 to none.
+- **How much harder is it?** Twenty missions were flown twice by pilots that steer by what they see, with every other default fix on. Ten air-to-air missions: the jet was lost in all 20 flights, after 1,197 seconds
+  on average without D200 to D204 and 1,126 with them. Ten strike missions: it survived all 20. So fighters come a little sooner; the balance is much the same.
+
+### D204. Radar dishes turn by the picture, not by time
+
+- **What happens.** A turning radar dish moves on by a fixed angle, 33.75 degrees, for every picture the game draws. On a 386DX-33 (5.5 pictures a second) that is 31 turns a minute, on a 486DX-33 45, at our
+  15 pictures 84. A player who has the game on a 386 noticed it (30 December 2026).
+- **Why.** VGAME `D87C` ends the drawing of a scene and adds `[4ED0]` (6) times 400h to one dish angle, `[C07A]`, and 9/8 of that to the other, `[C078]`. Nothing divides it by the picture rate `[368E]`.
+  The view is not its only caller: a redraw of the moving map (`11A8`) and the target camera in the right display (`BCEF`, three places) end their scenes there too, and each gives the dishes one more step.
+- **Only for the eye.** The dish's angle is used for drawing; detection does not read it.
+- **Fixed on 30 December 2026** with `--fix D204`, on by default (owner: "yes, tie it to realtime"): 45 turns a minute whatever the machine does, the speed of a 486DX-33. That is the step for eight pictures a second, the rate
+  [D127](#d127-stalls-depend-on-the-frame-rate) uses, and only the view turns the dishes. Checked at every rate from 3 to 60 pictures a second: exactly eight steps a second.
+- **Searched for the same mistake (30 Dec 2026).** My first search (893 counters) called only the falling wreck a second case. That was wrong: it missed the smoke, the blasts, what blinks, the gear, the doors,
+  the guns and the take-offs. The second search and its result are under [D208](#d208-smoke-explosions-and-flames-run-by-the-picture).
+
+### D205. Straight up or down, the jet can turn to another direction
+
+- **What happens.** When the nose passes within about one degree of straight up or straight down, the jet may come out pointing another way: usually 10 to 30 degrees off, in the worst case half a turn.
+- **Evidence.** The original routines alone (`2E5E`, which makes the jet's matrix from its angles, and `2CB9`, which reads them back), 210 attitudes for each pitch. At 88.6 degrees and below the attitude survives to
+  within 1.3 degrees. At 89.3 and 89.7 it is off by 10 degrees in the middle case and 37 at most, at 89.9 by 28 and 98, at exactly 90 by up to 175, and straight down almost always by half a turn.
+  In play: loops flown by a script turned the jet by more than 5 degrees in one step 29 times in 26 passes.
+- **Why.** Near the vertical the heading and the bank are read from numbers that are almost 0, and with the pitch's cosine exactly 0 (`2D92`'s other branch, from `[2D96]`) the quarter is chosen by the bank's words, which say nothing
+  about it. Above 80 degrees the matrix is made anew from the angles at every step (`[2DFB]`), so the error stays.
+- **The Macintosh** has the same rule (`12:03C76`). Found on 30 December 2026 while fixing [D200](#d200-due-west-is-read-as-due-east).
+- **Fixed on 30 December 2026** with `--fix D205`, on by default (owner). Above 80 degrees the heading comes from its own two numbers, the pitch from three instead of one and the bank from the whole matrix, so the angles make the
+  same attitude again. The same loops: no turn of more than 5 degrees in 17 passes within 2 degrees of the vertical.
+- **A second rule had to follow (`259D`).** The pilot may pull only what 8 G leaves over after the G of a level turn at the jet's bank, whatever the pitch: nothing at all from 84 to 96 degrees of bank. Straight down the bank only
+  says which way the wings point, so with the right attitude my first version let the jet hang on its nose, stick held back, until it hit the ground; the wrong angles used to shake it loose. Above 80 degrees of pitch the level turn's
+  share now shrinks with the cosine of the pitch, to nothing straight up or down. The longest time above 84 degrees in the loops is 0.46 seconds, 0.51 in the original.
+- **Searched for the same mistake.** `2CB9` is the only place that reads angles back from a matrix; other aircraft and missiles keep theirs as angles.
+
+### D206. A shot-down aircraft falls by the picture, not by time
+
+- **What happens.** The burning wreck of an aircraft you shot down falls 16 height units a picture once it is falling, whatever the rate: at our 15 pictures a second nearly twice as fast as at eight. (This entry first said 24: wrong.)
+- **Evidence.** VGAME `4958` takes 12 from the falling speed `[B782]` (it starts at 128) until it is -16, then adds it to the height `[C62E]` once a picture. Found on 30 December 2026 while looking for more of
+  [D204](#d204-radar-dishes-turn-by-the-picture-not-by-time). Only for the eye: nothing but the drawing (`983E`) reads that height.
+- **Fixed on 30 December 2026** with `--fix D206`, on by default (owner: "I don't want anything playing too fast or too slow"): it falls as at eight pictures a second, a little in every picture.
+
+### D207. Withdrawn: the autopilot does not rock the wings
+
+- **What I claimed.** That on a slow machine and at high speed the autopilot never settles and rocks the wings by 4 to 6 degrees.
+- **What is true.** The autopilot was off in that flight. The stick's steady swing between two values came from the keys of my own test pilot. In flights with the autopilot really on, none of 1,406 steps rocks. Nothing to fix.
+
+### D208. Smoke, explosions and flames run by the picture
+
+- **What happens.** The smoke over a burning target rises, drifts and renews itself by a fixed step for every picture; so do the smoke behind a burning aircraft (one puff every second picture), an explosion (16 pictures), the flames
+  in the target camera's picture and the pulse of the seeker's cross and bracket. At our 15 pictures a second all of it runs nearly twice as fast as on a 486DX-33, which draws about eight; an explosion lasts 1.1 seconds instead of 2.
+- **Why.** VGAME `48B8`, `5858`, `5EBB`, `A2E3`, `C4D0`, `C5A4`, `B2C2` and `B380` count once a picture, without the picture rate `[368E]`.
+- **Only for the eye**, except that an explosion that has not ended keeps its place busy a little longer.
+- **Fixed on 30 December 2026** with `--fix D208`, on by default (owner, as for D206; 22:10: "fix anything that should be tied to realtime"): eight steps a second, spread over the pictures. At exactly eight pictures a second this fix, and
+  D206 and D209 to D218, leave the original's code alone.
+- **Searched for the same mistake, second time (30 Dec 2026).** Every place in VGAME that changes a word in memory by a constant (122), adds a register to one without the rate nearby (21) or stores a changed value back (34), and every place
+  that looks at the low bits of a counter. That gave D206 and D208 to D214.
+  - *Tied to time already:* the scan of the radar sites (`5111`), the enemy's decision to fire (`6275`), the enemy's bank, pitch and heading, the life of missiles, the wait of [D129](#d129-the-wait-after-parking-disappears-on-faster-machines),
+    the stall warning's flash that [D1ACCEL](#d1accel-incoming-missile-acceleration-depends-on-s) covers (`7221`), and the counters `[3D90]`, `[3DBC]` to `[3DC0]`, `[39E0]`, `[40CC]`, `[43F4]`, `[9D3A]` and `[DF04]`.
+  - *Left alone, no speed to be seen:* which place of a ring is next (`2B8B`, `2C18`, `30E7`), how often the jet's matrix is made anew (`2C8B`), sizes set once, and steps made by a key.
+- **Searched for the same mistake, third time (31 Dec 2026).** The second search asked what *counts* pictures. The owner asked why I had left the rings and the speed of the rounds alone, and I had no good reason. So I also read
+  every place that *divides* by the pictures a second (79) and every place that changes a word from its own value (309): what is cut to a whole number in every picture loses more the more pictures there are. That gave
+  [D215](#d215-the-rings-of-a-detection-and-the-beacon-grow-by-the-picture) to [D218](#d218-missiles-and-bombs-lose-what-is-cut-from-each-step) and the speed of the rounds in [D211](#d211-the-cannons-fire-by-the-picture).
+  - *Left alone, about one part in a hundred:* your jet's own movement and that of other aircraft, cut in thirty-seconds of a map unit; a missile's climb; and what is taken from large numbers (heading, pitch, fuel).
+  - *Exact at 15 already:* an aircraft's loss of speed (`617D`, 60 a second).
+
+### D209. What blinks, blinks by the picture
+
+- **What happens.** Everything that blinks looks at the lowest bit of the picture counter `[3D8E]`, so it is on in one picture and off in the next: 15 changes a second here, eight on a 486DX-33. That is the stall warning, marks of the
+  head-up display, the camera's messages, contacts near you, the seeker, the lamps of the gear, the bay doors and the missile warning, and the warning's beeps (every fourth picture). The mark on the map for whoever has detected you looks at
+  the lowest bit of the second's countdown `[3D98]` (`51F2`, `523D`); my first list missed those two.
+- **Fixed on 30 December 2026** with `--fix D209`, on by default: at most eight changes a second. Below eight pictures a second nothing changes. The Macintosh graphics' map follows the same rule.
+- **Searched for the same mistake:** every reading of `[3D8E]` and `[3D98]` in VGAME, listed with D208.
+
+### D210. Gear, bay doors, ejection and short waits count pictures
+
+- **What happens.** The landing gear moves through three stages and the bay doors through two, one each picture: 0.2 and 0.13 seconds here, 0.4 and 0.25 on a 486DX-33. The ejection seat rises and falls by the picture, the empty jet
+  blows up in one of four pictures, and four waits count pictures: the camera's shutter `[4222]`, the change of target `[B2BA]`, the pause between two releases `[43EC]` (0.27 seconds here, 0.5) and a key's repeat `[2E0E]`.
+- **Fixed on 30 December 2026** with `--fix D210`, on by default: all at eight pictures a second's speed. Remastered still draws gear and doors smoothly. The camera judges a picture once, and the empty jet blows up once.
+- **Searched for the same mistake:** with D208.
+
+### D211. The cannons fire by the picture
+
+- **What happens.** Your cannon fires a round in every second picture and an enemy's one in every fourth: 7.5 and 3.75 rounds a second here, 4 and 2 on a 486DX-33. The game makes up for that where a hit is judged: the faster the
+  pictures, the closer a round must pass (`9F5E`). The ammunition is meant to be 20 units a second everywhere, but a round costs 40 divided by the pictures a second, cut to a whole number (`4806`): 5 at eight, 2 instead of 2.67 at 15. So
+  the cannon uses 20 a second on a 486DX-33 and 15 here.
+- **And a round of yours vanishes early.** There are 16 places for rounds. Above eight pictures a second the oldest is overwritten before its four seconds are over: at 15 after 2.1 seconds, half its reach.
+- **Fixed on 30 December 2026** with `--fix D211`, on by default: 4 and 2 rounds a second, each of your rounds flies its four seconds, and a round counts from as far off as at eight pictures a second (about 30% farther than at 15).
+  A round costs 5 units again, so holding the trigger uses 20 a second, not 15. Below eight pictures a second nothing changes.
+- **In a real flight** (the 16 December session, trigger held for six seconds): 45 rounds become 24, 7.5 a second become 4.0; each flies 4.00 seconds instead of 2.13; 90 units of ammunition become 120.
+- **The speed of a round** is 112 map units a second, an enemy's 224, but the game divides by the pictures a second, cuts to a whole number and moves the round by that in every picture (`4829`, `5B99`): 105 and 210 here. So
+  short a step also points up to 5 degrees beside your aim, not 2.6. First I called that "a rounding" and left it; since 31 December a round has the step of eight pictures a second, spread over the pictures
+  (`4798`, `4825`, `5B95`), and its streak is as long as on a 486DX-33.
+- **Searched for the same mistake:** with D208; the troops' fire ([SA-14](#sa-14-infantry-missiles-never-fire)) and the missiles' launches count seconds.
+
+### D212. Take-offs and resting radars go by the picture
+
+- **What happens.** Every 128th picture an aircraft may take off from the field nearest to you: every 8.5 seconds here, every 16 on a 486DX-33. The same radars rest for 1,024 pictures: 68 seconds, or 128. An aircraft that has just left
+  the ground raises its nose by 1.4 degrees a picture: 21 degrees a second, or 11.
+- **Why.** VGAME `4023`, `4038`, `50DA` and `5DEA` read the picture counter or add a constant.
+- **Fixed on 30 December 2026** with `--fix D212`, on by default: 16 seconds, 128 seconds and 11 degrees a second on any machine.
+- **Searched for the same mistake:** with D208.
+
+### D213. Your own missiles gain speed by the picture
+
+- **What happens.** A missile of yours gains a unit of speed in every second picture until it has its full speed (`6943`), so it gets there nearly twice as fast here as on a 486DX-33.
+  [D1ACCEL](#d1accel-incoming-missile-acceleration-depends-on-s) is the same fault in the enemy's missiles.
+- **Fixed on 30 December 2026** with `--fix D213`, on by default: four units a second on any machine.
+
+### D214. Turbulence shakes the jet by the picture
+
+- **What happens.** Turbulence, the lowered gear at speed and damage push the jet by chance, anew in every picture (`2332`): 15 small pushes a second here, eight larger-looking ones on a 486DX-33.
+- **Fixed on 30 December 2026** with `--fix D214`, on by default: above eight pictures a second a push stays for an eighth of a second, so the shaking is as fast and as strong as at eight.
+- **Searched for the same mistake:** with D208; `2332` is the only routine that pushes the jet by chance.
+
+### D215. The rings of a detection and the beacon grow by the picture
+
+- **What happens.** When something is detected a ring grows round it for a second, and the beacon's ring grows every second: by one pixel in every picture (`A4F0`, `AD29`: pictures a second less the second's countdown `[3D98]`;
+  `B00E`: the picture counter modulo the pictures a second). So to 15 pixels here and to 8 on a 486DX-33. Only for the eye: no range is behind it. The game draws the ring only while all of it fits
+  the window, so near an edge the big one vanished early. (The arc on the map, `51B5`, does show a range, and takes a second on any machine.)
+- **Fixed on 31 December 2026** with `--fix D215`, on by default: eight pixels a second on any machine. Remastered draws the sizes between.
+- **Searched for the same mistake:** with [D208](#d208-smoke-explosions-and-flames-run-by-the-picture).
+
+### D216. The engine follows the throttle by the picture
+
+- **What happens.** In every picture the engine's thrust nears the throttle by a quarter of what is missing divided by the pictures a second, cut to a whole percent, and by one percent more (`24E4` to `2516`). From nothing to full
+  thrust that takes 7.2 seconds on a 486DX-33 and 5.3 here; from 75 to 100 percent 3.1 and 1.7. Less thrust comes at once on any machine.
+- **Fixed on 31 December 2026** with `--fix D216`, on by default: the step of eight pictures a second, eight times a second.
+- **Searched for the same mistake:** with D208.
+
+### D217. Other aircraft gain speed by a cut number
+
+- **What happens.** An aircraft slower than it wants to be gains 40 units of speed a second, but `5E09` adds 40 divided by the pictures a second, cut to a whole number: 2 in every picture here, so 30 a second.
+- **Fixed on 31 December 2026** with `--fix D217`, on by default: 40 a second on any machine.
+- **Searched for the same mistake:** with D208.
+
+### D218. Missiles and bombs lose what is cut from each step
+
+- **What happens.** A missile or bomb, yours or the enemy's, moves in every picture by 4 times its speed divided by the pictures a second, cut to whole map units, and then its parts to the east and to the south are rounded again (`6C63`
+  to `6C88`). On a 486DX-33 a missile of 900 knots covers 56 map units a second, here 45; one of 1,200 knots 72 and 60; one of 500 knots (Harpoon, Penguin, when the jet is no faster) 24 and 15. The faster it is, the less is
+  lost. So short a step also points up to 12 degrees beside its heading, not 5. How long a missile flies is set in seconds at launch (`77B7`, `6661`), so a slower one also falls short: 900 knots a fifth of its reach. A free-falling
+  bomb comes down up to 83 map units short of where it does on a 486DX-33, with the fix 3.
+- **Fixed on 31 December 2026** with `--fix D218`, on by default: the step of eight pictures a second, spread over the pictures; what is left over is kept for the next picture. **So slow missiles, the enemy's too, are faster than before,
+  as fast as on a 486DX-33.** Remastered draws the exact place, so the view from behind a missile stays smooth (Harpoon and AIM-120: no difference to before).
+- **In a real flight** (the 16 December session), map units a second and degrees beside the heading: an SA-5 108 and 3.6, with the fix 111 and 0.7; a Harpoon at 11 units of speed 33.5 and 3.3, now 43.1 and 1.5.
+- **Why not the speed in the name.** Your jet moves true to scale: 27/16 feet a second for a knot (`2A5B`; exact is 1.688), a map unit being 32 feet. Missiles use 2 feet a second for a knot, so most are faster than their name says:
+  900 knots would be 47 map units a second. The flight times are worked out with the same 2, so the 486DX-33's speeds are what the game was built with (owner asked, 31 Dec 01:36).
+- **Not touched:** a missile launched from the ground gets its flight time from its starting speed, 1 (`5500` to `551B`), so 16 seconds for every unit of range, the same on any machine. Known from
+  [D1TTL](#d1ttl-long-lived-sa-5-missiles-cannot-cause-proximity-damage).
+- **Searched for the same mistake:** with D208.
+
 ### SA-14. Infantry missiles never fire
 
 - **What happens.** VGAME `5737` launches a shoulder-fired SA-14 at you over enemy troops, at most one try every 16 seconds. Nothing calls it, in this or
@@ -1831,6 +2096,25 @@ Staged checks: `tests/check_wave3.c`, group second_read, off and on in both engi
 | D196 | VGAME `36F8`, `37D2`, `3816`; START `A48E`; END `123A` | Eleven bytes in five places, each as its program starts | `check_wave1` numbers and `check_wave3` spelling: only those bytes change. Read from the running programs in one flight without the fix and one with it, from the armoury to the debriefing: all three programs now have the same names |
 | D197 | START `7D71` | The names of the map just read, and the table of their addresses | `check_wave3` towns: the nine maps' own names, indexed by the game's own loop: only the fourteen change, every other name keeps its number, nothing after them is written, and the game's loop makes the same table from the corrected names; also with no room to spare. Six flights (Central Europe, North Cape and Vietnam, with and without the fix): every name on the map read in START, VGAME and END, right in all three; the orders in flight show Komarno and Brno |
 | D198 | END `354B` | The five newer theatres' numbers replace the one just read | `check_wave3` scoring: nine theatres, four kinds of mission and totals of either sign, through both multiplications: the first four theatres are unchanged and the five others get their own number. Nine real debriefings of one recorded mission, one for each theatre: 243, 303, 365, 396, 335, 335, 335, 303 and 365 points; without the fix the last five were 243, 243, 273, 243 and 273, and the first four were the same |
+| D199 | none: the Macintosh program's tables, set before each picture (`src/mac/mac_flight.c`) | Number 0 becomes 255 | 2,814 saved states of 27 flights, nine theatres, each drawn with and without the fix: the picture changes in the seven that show this wreck close by, 65,441 pixels, every one from white to black; the other 2,807 are the same to the pixel |
+| D200 | VGAME `2E1F` | A heading or bank of exactly a quarter turn left gets its sign | `check_wave3` directions: 64 headings, three pitches, six banks: right within 2.8 degrees everywhere (the game's own arcs are that rough at a steep pitch); without the fix wrong at exactly those quarters. Thirteen flights: 17 wrong headings in 586 passes, then 0 in 386 |
+| D201 | VGAME `7DD4`, at `0030` | One colour of the map's table | `check_wave3`: only that word changes. The player's flight home to Key West, before and after |
+| D202 | VGAME `5DC6` | The change of bank towards level or right | `check_wave3`: 23 heading errors, 18 banks, three limits, every edge value, against the original limiter written out in C. The player's MiG-29 from the same moment |
+| D203 | VGAME `5D47`, `5D9E`, `5DC3` | The heading error, the bank wanted, the change to a bank on the left | the same states; 13 recorded flights and the player's, every aircraft at every step; 40 missions by self-steering pilots |
+| D204 | VGAME `D888` | Eight steps a second for the view, none for the map and the right display | `check_wave3`: every rate from 3 to 60, three callers; the dish angle over the player's flight |
+| D205 | VGAME `2E34`, `25BB` | The angles near the vertical; the pull a bank leaves there | `check_realtime` vertical, 28,160 runs: the worst error above 80 degrees 5 parts in 32,767, without the fix twice the whole; the pull with and without. Loops flown by a script, before and after |
+| D206 | VGAME `4958` | Speed and height by eighths of a second | `check_realtime` fall, 176 runs: every rate from 3 to 60 falls as eight pictures a second do |
+| D208 | VGAME `48B8`, `5858`, `5EBB`, `A2E3`, `C4D0`, `C5A4`, `B2C2`, `B380` | Eight steps a second | `check_realtime` smoke, 1,468 runs, both engines: number, age and place of the puffs, an explosion's length, the flames, the pulse |
+| D209 | VGAME `7AAC`, `7ABF`, `7AD2` (stall), `7C21`, `7C87`, `7D40` (head-up display), `51F2`, `523D` (map), `6245`, `706A`, `AA45`, `ACA8`, `AF26`, `B493` (displays and seeker), `A798`, `A87E` (camera), `D37F`, `D3D8`, `686C`, `6A67`, `6A7D` (lamps), `6A8D` (beeps) | The lowest bit of a clock of eighths of a second | `check_realtime` blinks, 968 runs: at most eight changes a second above eight pictures, untouched below |
+| D210 | VGAME `D356`, `D374`, `D3B1`, `D3C5`, `23DC`, `2463`, `A5F3`, `A7B2`, `98A1`, `D186`, `1FA2` | The counts go by the same clock | `check_realtime` waits, 2,028 runs: every length within a picture of the one at eight |
+| D211 | VGAME `47BE`, `47D6`, `4806`, `5B4E`, `5B83`, `5879`, `9F5E`; `4798`, `4825`, `5B95` | Four and two rounds a second; the speed at eight pictures a second | `check_realtime` guns, 176 runs, and near, 44: rounds, places, ammunition, the distance that counts as a hit; flight, 10,080: a round's place after every second |
+| D212 | VGAME `4023`, `4038`, `50DA`, `5DEA` | 16 and 128 seconds; 11 degrees a second | `check_realtime` traffic, 1,312 runs |
+| D213 | VGAME `6943` | Every quarter of a second | `check_realtime` traffic |
+| D214 | VGAME `2332`, `2340`, `2351` | A push stays for an eighth of a second | `check_realtime` pushes, 44 runs |
+| D215 | VGAME `A4F0`, `AD29`, `B00E` | Eight pixels a second | `check_realtime` marks, 132 runs |
+| D216 | VGAME `24E4` | The step of eight pictures, eight times a second | `check_realtime` gains, 944 runs with D217: the thrust after every second |
+| D217 | VGAME `5E09` | 40 a second | `check_realtime` gains |
+| D218 | VGAME `6C63`, `6C78`, `6C88` | The step of eight pictures, spread; the rest kept in `machine_t.fix_missile` | `check_realtime` missiles, 20,160 runs, and bombs, 1,536: a missile's place after every second, where a bomb comes down |
 
 ### D36. Later MT-32s play no engine sound (reported)
 
@@ -2472,7 +2756,7 @@ of a copy of the log's header line.
    through the machine's `file_data` hook, each pinned by file name, size
    and the byte it replaces. The code is untouched.
 2. **Host-side fixes** (D11 in the emulated PC's file layer, D107 in the sound
-   mix): invisible to the program.
+   mix, D199 in the Macintosh graphics): invisible to the program.
 3. **Code overrides** (every other fix, including D4's table half): a
    hand-written C function registered for a module address replaces that
    address's code under either engine (mechanism in `src/recomp/recomp.c`).

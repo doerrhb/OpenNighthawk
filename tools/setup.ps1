@@ -20,10 +20,10 @@ $ProgressPreference = 'SilentlyContinue'     # Windows PowerShell's download pro
 . (Join-Path $PSScriptRoot 'setup-mac.ps1')
 . (Join-Path $PSScriptRoot 'setup-library.ps1')
 if (-not $Work) { $Work = Join-Path $env:LOCALAPPDATA 'OpenNighthawk/setup-work' }
+$global:F117LauncherInstall = [bool]$LauncherInstall
 $Work = Assert-F117OutputPath -Path $Work -GameDirectory $Data
 if ($ShortcutPath) { $ShortcutPath = Assert-F117OutputPath -Path $ShortcutPath -GameDirectory $Data }
 if ($InstallDir) { $InstallDir = Assert-F117OutputPath -Path $InstallDir -GameDirectory $Data -LauncherInstall:$LauncherInstall }
-$global:F117LauncherInstall = [bool]$LauncherInstall
 if ($Library) { $Library = Assert-F117OutputPath -Path $Library -GameDirectory $Data -LauncherInstall:$LauncherInstall }
 
 Confirm-F117Licences -Compiler $Compiler -Accept:$AcceptLicences
@@ -126,7 +126,7 @@ if ($InstallDir) {
         # down, so that setup-paths.ps1's source-folder guard sees setup\, not the install folder that holds the library).
         $kit = Join-Path $InstallDir 'setup\tools'
         New-Item -ItemType Directory -Force -Path $kit | Out-Null
-        foreach ($f in 'library.ps1','setup-library.ps1','setup-paths.ps1','setup-python.ps1','setup-mac.ps1','mac_sounds.py','verify_install.py') {
+        foreach ($f in 'library.ps1','setup-library.ps1','setup-paths.ps1','setup-python.ps1','setup-mac.ps1','mac_sounds.py','mac_graphics.py','verify_install.py') {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $f) -Destination (Join-Path $kit $f) -Force
         }
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'library.cmd') -Destination (Join-Path $InstallDir 'library.cmd') -Force
@@ -134,14 +134,15 @@ if ($InstallDir) {
 }
 
 if ($MacSource) {
-    # Not fatal: without the Mac recordings the game plays its AdLib sound, which is the default anyway.
-    Write-Host '## Importing the Mac sounds and music'
-    $macOut = if ($Library) { (Get-F117LibraryParts $Library).Mac } else { Join-Path (Split-Path $exe) 'mac-sounds' }
+    # Not fatal: without the Mac's files the game plays its AdLib sound and shows the DOS graphics, which are the defaults anyway.
+    Write-Host '## Importing the Mac sounds and graphics'
+    $beside = Split-Path $exe
+    $macOut = if ($Library) { Get-F117LibraryParts $Library } else { [pscustomobject]@{ Mac = Join-Path $beside 'mac-sounds'; MacGraphics = Join-Path $beside 'mac-graphics' } }
     try {
-        $count = Import-F117MacSounds -Source $MacSource -Python $python -Work $Work -Out $macOut -ArchiveFolder $ArchiveFolder
-        Write-Host "## Mac sounds imported: $count recordings"
+        $mac = Import-F117MacCopy -Source $MacSource -Python $python -Work $Work -SoundsOut $macOut.Mac -GraphicsOut $macOut.MacGraphics -ArchiveFolder $ArchiveFolder
+        foreach ($line in Get-F117MacCopyText $mac) { Write-Host "## $line" }
     } catch {
-        Write-Host "## Mac sounds not imported: $($_.Exception.Message) The game will use its AdLib sound."
+        Write-Host "## Mac sounds and graphics not imported: $($_.Exception.Message) The game will use its AdLib sound and the DOS graphics."
     }
 }
 

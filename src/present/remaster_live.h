@@ -33,12 +33,15 @@ void remaster_live_copy_begin(remaster_live *r);
 void remaster_live_set_deferred(remaster_live *r, int on);   /* a copy stages its frame; remaster_live_commit makes it the done frame (worker mode) */
 void remaster_live_commit(remaster_live *r);
 int remaster_live_end_hold(remaster_live *r);
+int remaster_live_end_cut(remaster_live *r);   /* R167: the picture is presented and the game is about to change the view: the frame is whole, with or without a HUD pass */
 unsigned long long remaster_live_done_fingerprint(const remaster_live *r);   /* F117_COPY_FP */
 void remaster_live_done_dump(const remaster_live *r, FILE *f);               /* F117_COPY_DUMP */
 
 /* The machine reached exec_hook[base + k]; k counts from the first entry armed here. Always returns 0 (never takes a
  * call). */
 int remaster_live_exec(remaster_live *r, machine_t *m, unsigned k);
+/* R153: called as a model of the right display's camera picture is placed (120A:0317): what rounding took from the place is put back. */
+void remaster_live_mfd_pose(remaster_live *r, machine_t *m);
 
 /* While set (on the calling thread), remaster_live_compose reads colours from this 768-byte six-bit palette instead of the machine's: the composite can then
  * run on another thread than the machine's, with the palette of the frame it belongs to. NULL: the machine's. */
@@ -64,6 +67,13 @@ int remaster_live_gpu_begin(remaster_live *r, const machine_t *m, int n, int wid
 int remaster_live_gpu_begin_ex(remaster_live *r, const machine_t *m, int n, int wide_w, int late_palette);
 void remaster_live_set_gpu_begun(remaster_live *r, int begun);
 /* Terrain dots: how many coarser levels beyond its own ring an object's dark dots are drawn (0 the original's reach .. 3 the whole map). */
+/* The Macintosh graphics (R144): the copies' scenes are seen through the Macintosh's camera and composed without the game's picture (its cockpit, head-up display and
+ * text), for the Macintosh's to be laid over them. done_mac: the frame a compose would use is such a one; whole_is: is this the (empty) picture under such a scene. The
+ * colours are 0xFFRRGGBB: the Macintosh's 50h to 5Fh, for its smoke and blasts, the tracers' two, 4Bh and 3Ch, and the fires', 0Fh. */
+void remaster_live_set_mac_camera(int on);
+int remaster_live_done_mac(const remaster_live *r);
+void remaster_live_set_mac_colours(const uint32_t c[19]);
+int remaster_live_whole_is(const uint8_t *src);
 void remaster_live_set_dot_levels(int levels);
 void remaster_live_set_far_light_size(int perspective);   /* Far light size (R35): 0 Original, 1 Perspective */
 int remaster_live_far_light_size(void);                     /* the setting in force: 1 Perspective, 0 Original */
@@ -86,6 +96,8 @@ void remaster_live_native_commit_range(remaster_live *r, machine_t *m, size_t k0
 void remaster_live_overlay_dot(remaster_live *r, double x, double y, unsigned colour_word);
 /* A w x h block of the game's pixels (a square polygon), the same way; clip_rows keeps only the rows inside the game's 3D clip window (r->window). */
 void remaster_live_overlay_rect(remaster_live *r, double x, double y, double w, double h, unsigned colour_word, int clip_rows, int layer);
+void remaster_live_place(char what, unsigned id, double x, double y, double size);   /* F117_SCENE_MOTION_LOG: an overlay's place, "o WHAT ID X Y SIZE" */
+int remaster_live_places_wanted(void);
 void remaster_live_far_air_dot(remaster_live *r, double x, double y, double size, int depth, unsigned unit, unsigned colour_word);
 /* A line primitive of one game pixel's width between two points of the game's 320 x 200 screen, in front of the scene. */
 void remaster_live_overlay_line(remaster_live *r, double x0, double y0, double x1, double y1, unsigned colour_word);

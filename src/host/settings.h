@@ -20,13 +20,13 @@ typedef struct {
     int live;                      /* applied at once; the others wait for a restart */
 } setting_def;
 
-#define SETTINGS_MAX_FIXES 128       /* at least FIXES_MAX, checked in main.c */
+#define SETTINGS_MAX_FIXES 160       /* at least FIXES_MAX, checked in main.c */
 #define SETTINGS_MAX_DEFS 96         /* the most settings the menu can hold: the per-setting arrays below are this long */
 
 typedef enum { SKEY_UP, SKEY_DOWN, SKEY_LEFT, SKEY_RIGHT, SKEY_ENTER, SKEY_ESC, SKEY_BACKSPACE,
     SKEY_PAGEUP, SKEY_PAGEDOWN, SKEY_HOME, SKEY_END } settings_key;
 
-#define SETTINGS_TEXTS 6             /* what the Folders screen edits: the game's folder, the MT-32 ROMs', the Mac recordings', the save folder, the screenshots folder, the manual's file */
+#define SETTINGS_TEXTS 7             /* what the Folders screen edits: the game's folder, the MT-32 ROMs', the Mac recordings', the save folder, the screenshots folder, the manual's file, the Mac graphics files' folder */
 #define SETTINGS_TEXT_MAX 260
 /* The pages. SETTINGS_VIDEO is the Display page (the name is kept for the code that uses it). */
 enum { SETTINGS_MAIN, SETTINGS_AUDIO, SETTINGS_ADVANCED, SETTINGS_VIDEO, SETTINGS_CONTROLS, SETTINGS_FILTERS, SETTINGS_WORLD, SETTINGS_TEXT };
@@ -46,6 +46,9 @@ enum { SBIND_STICK_X, SBIND_STICK_Y, SBIND_THROTTLE, SBIND_FIRE1, SBIND_FIRE2, S
 #define SETTINGS_TEXT_ROW (SETTINGS_SHADER_ROW + 3)
 /* The main page's Game manual... row: the host opens the manual over the menu (manualview.h). */
 #define SETTINGS_MANUAL_ROW (SETTINGS_SHADER_ROW + 4)
+/* The main page's Restart the game row (issue #7), after Save and Close: chosen twice in a row it drops edits, as at Close, and the host starts
+ * the game again as it was started, from the intro. The first press only asks: the row is next to Close, and a flight would be lost. */
+#define SETTINGS_RESTART_ROW (SETTINGS_SHADER_ROW + 5)
 
 typedef struct {
     int open;
@@ -80,7 +83,10 @@ typedef struct {
     char watch_name[40];           /* the flight chosen; empty with watch_now means the newest */
     int watch_now;                 /* "Watch last flight" was chosen: the host restarts into the newest recording */
     int quit_now;                  /* "Quit OpenNighthawk" was chosen: the host quits */
+    int restart_armed;             /* "Restart the game" was chosen once: the next key must be Enter on it again */
+    int restart_now;               /* ... and confirmed: the host starts the game again */
     int manual_now;                /* "Game manual..." was chosen: the host opens it; the menu stays open behind it */
+    int mac_files_missing;         /* Mac graphics cannot be shown: its row's help says what to do */
     int want_restart;              /* Save was chosen with a restart-only setting changed */
     int text_picker;               /* the Folders screen is up */
     int text_edit;                 /* the row being typed into, or -1 */
@@ -100,6 +106,10 @@ int settings_steps_to_row(const settings_state *s, int row);
 void settings_reset_defaults(settings_state *s);
 /* The host shows what a press-to-bind row holds (SBIND_ code; "" for nothing; "(...)" for a default, drawn unhighlighted). */
 void settings_set_bind_text(settings_state *s, int code, const char *text);
+/* Whether the Macintosh files that Mac graphics is drawn with are loaded; the row's help follows. */
+void settings_set_mac_files(settings_state *s, int loaded);
+/* The help drawn under the list for setting i in the state it is in. */
+const char *settings_row_help(const settings_state *s, int i);
 void settings_mark_folder_saved(settings_state *s, const char *key, const char *value);
 /* New pointer array, borrowed strings; free the array after use. Saved choices
  * supersede conflicting launch options while unrelated arguments survive. */

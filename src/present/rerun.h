@@ -22,6 +22,7 @@ typedef struct {
     void     *fix_pending;   /* the fixes' host state at the same moment */
     int       valid;
     int       held;          /* drawfeed closed this presented frame during a blocking wait */
+    struct { double dx, dy; uint16_t at; int steps; } slide;     /* the moving map on its way to a new centre (R170, rerun.c map_slide_take): what is left of it at step `at`, in map units; 0 steps: none */
 } rerun_snap;
 
 typedef struct {
@@ -30,6 +31,10 @@ typedef struct {
 } rerun_forward_view;
 
 int rerun_forward_view_at(const rerun_snap *a, const rerun_snap *b, double t, rerun_forward_view *view);
+
+/* The flight's data segment the fraction t of the way from a to b: seg holds a's 64 KB on entry. Any thread; no copy is run. */
+void rerun_state_between(const rerun_snap *a, const rerun_snap *b, double t, uint8_t seg[0x10000]);
+void rerun_stage_effects(machine_t *m);     /* diagnostic: F117_STAGE_PUFFS and F117_STAGE_BLAST put into a state */
 
 void rerun_snap_take(rerun_snap *s, const machine_t *m);
 void rerun_snap_free(rerun_snap *s);
@@ -45,6 +50,8 @@ typedef struct {
     int         nrec, crec;
     int         presented;    /* the copy reached graphics entry 44 */
     int         first;        /* the first record after the copy's first frame phase (VGAME 1450), or -1 */
+    int         slide;        /* the copy shows the moving map on its way to a new centre: its marks stand slide_px, slide_py further, in 1/65536 of an old pixel */
+    int32_t     slide_px, slide_py;
     uint64_t    insn;         /* instructions the copy ran */
     uint64_t    checks, changed, blocked; /* cumulative isolation diagnostics */
 } rerun_list;
@@ -134,8 +141,18 @@ typedef struct {
      * stale can now be made exactly as native would): the picks not flagged keep their results. NULL: the host has none. */
     int  (*native_rebatch)(void *user, machine_t *m, const rerun_native *spec, const unsigned char *elig, size_t n, unsigned char *took);
     int (*end_hold)(void *user);  /* finish an already drawn main view without starting another */
+    int (*end_cut)(void *user);   /* R167: as end_hold, after the present, before the game changes the view or a display */
+    void (*place)(void *user, char what, unsigned id, double x, double y, double size);   /* diagnostic (F117_SCENE_MOTION_LOG): where an overlay is drawn, in the game's pixels. NULL: not wanted */
+    void (*mfd_pose)(void *user, machine_t *m);   /* R153: a model of the right display's picture has its place ready (120A:0317). NULL: the host leaves it as the game rounded it */
 } rerun_collector;
 void rerun_set_collector(const rerun_collector *c);   /* NULL clears it */
+int rerun_clean_cuts(void);   /* a step that loads a new cockpit's picture gives whole pictures, never a half-drawn page (R167; Remastered only) */
+/* The Macintosh's pictures of smoke (8) and blasts (16) instead of the game's in the copies' scenes, with its tracers' colours and
+ * without the weapon box (its head-up display has one): NULL, the game's. px: w x h colour numbers, 0 where one sees through. x, y: from
+ * the point to the picture's corner, and dw, dh: its size, all four in the game's pixels for an effect one game pixel across. */
+typedef struct { int w, h; double x, y, dw, dh; const uint8_t *px; } rerun_picture;
+typedef struct { rerun_picture smoke[8], blast[16]; } rerun_pictures;
+void rerun_set_pictures(const rerun_pictures *p);
 /* The copies' view widened to this percent (100 = the game's own): the cull's side planes only, in the copy only. */
 void rerun_set_wide(int percent);
 /* The extra terrain walks' reach in world units (0 turns them off; the 16-bit limit of the guest's cell offsets caps every ring, whatever is asked). */
@@ -147,12 +164,18 @@ void rerun_flush_overlays(const machine_t *m);   /* m: the machine whose frame i
 void rerun_prof_mark(int label);
 /* The scale difference, in bits (2 per ring), between the unit the object being placed is drawn in and its own ring's: the renderer shrinks its model by that much. */
 int rerun_scale_shift(void);
-void rerun_eye_frac(double frac[3]);   /* R108: this copy's eye, exact less written: x, the walk's north, height (zero when not moved) */
+void rerun_eye_frac(double frac[3]);   /* R108: this copy's camera, exact less written: x, y as the walk counts it ([C056], [B77E]), height (zero when not moved) */
+int rerun_mfd_exact(void);
+void rerun_mfd_frac(double frac[3]);   /* R153: the same for the camera of the right display's picture */
+double rerun_mfd_reach(void);          /* that camera's exact distance to its target in map units; negative when it is not known */
+void rerun_copy_place(unsigned long long *clock, double *t);   /* the copy being made: its step's clock and its place between the two steps */
+void rerun_model_frac(const machine_t *m, unsigned ret, unsigned bp, double f[3]);   /* R152: the same for a model BB0D places (ret: who called it, bp: its frame) */
 int rerun_air_swap(void);       /* F117_AIR_SWAP: an aircraft the loop draws as a model is a dot until its model is big enough to see (R102); 0 off */
 int rerun_air_hold_take(int *id, int *unit);  /* the aircraft model just chosen by the loop: its depth (z', the units of the game's [DEBE] << 3); *id its held dot (0 none), *unit its unit. Clears them */
 void rerun_air_hold_cancel(int id);   /* the model is big enough: its held dot is not drawn */
 void rerun_air_hold_centre(int id, double x, double y);   /* the model's drawn centre, game pixels: the held dot glides onto it */
 int rerun_air_hold_would_cull(int id, machine_t *m);   /* the model was drawn only because the copy lifted the far limits (R102): not to be shown */
+void rerun_main_view(const machine_t *m);          /* the view's picture begins: its matrix is kept for the far dots, which are drawn later */
 void rerun_air_held_release(const machine_t *m);   /* the HUD pass: held dots not cancelled become far dots (call before rerun_flush_overlays) */
 int rerun_far_darken(void);   /* while the copy's far scenery has the game place a pick: that pick's darkening byte by its true depth (R47); else -1 */
 
@@ -160,6 +183,7 @@ int rerun_far_darken(void);   /* while the copy's far scenery has the game place
  * Returns its B5DC caller, or zero for unrelated/fixed HUD geometry.
  * raw receives the unclipped endpoints, clipret the clipping call's return. */
 unsigned rerun_hud_line_source(const machine_t *m, int raw[4], unsigned *clipret);
+void rerun_mfd_puff(const machine_t *m, double offset[3]);  /* R170: a puff of smoke is being placed for the right display: its own part of a unit is added */
 int rerun_hud_markers_precise(void);
 void rerun_hud_marker_view(const machine_t *m); /* read-only 1450 watch, after scene-camera setup */
 void rerun_hud_marker_project(const machine_t *m); /* read-only live B5DC watch */
@@ -167,7 +191,8 @@ void rerun_hud_marker_project(const machine_t *m); /* read-only live B5DC watch 
  * 7 source, 8/9 projected centre in 16.16, 10/11 original integer centre,
  * 12..15 original unclipped endpoints, 16 compact bit 0 / in-front bit 1 /
  * caller-specific target index plus one above bit 1 (zero when unknown).
- * 17..19 hold the guest projection point in scene units.
+ * 17..19 hold the guest projection point in scene units, 20..23 what a mark that
+ * grows adds to its four endpoint words between two steps, in 16.16 (R170).
  * Live and speculative projection contexts remain separate across slices. */
 int rerun_hud_marker_record(const machine_t *m, const int32_t line[7], int32_t out[INTERP_MARKER_WORDS]);
 

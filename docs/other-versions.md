@@ -6,10 +6,10 @@ code, so neither is a reference for behaviour, but both carry assets and evidenc
 the owner's own copies in `references/`, which is git-ignored; nothing extracted from them is ever
 committed.
 
-**Read, not measured.** Everything below is read from code and data files. Nothing is measured:
-the project has no 68k emulator. If a Mac oracle is ever needed it would start from Snow (open
-source, MIT; emulates the Mac II with its colour cards; needs the owner's Mac II ROM), with MAME as
-a second reference.
+**Read, not measured.** Everything below is read from code and data files, with one exception: since R144 (29 December 2026) the
+drawing code of Macintosh 2.1.0 runs in the game ([mac-graphics.md](mac-graphics.md)), on a small 68020 interpreter. The rest of that
+program does not run here. If a full Mac oracle is ever needed it would start from Snow (open source, MIT; emulates the Mac II with its
+colour cards; needs the owner's Mac II ROM), with MAME as a second reference.
 
 **Sources.** Most of the format and asset work is the author's earlier private project (the Reimp,
 see [provenance.md](provenance.md)): `docs/formats/cvpc.md`, `docs/re/10-sound.md` and
@@ -62,12 +62,16 @@ compared byte by byte. Scripts: `private/detection1222/versions/`.
   [D5](bugs.md#d5-supply-drops-never-award-credit).
 - END, SETUP, the three sound drivers, speech and the world files of 473.03 are byte-identical to ours. START differs only in the three bytes that GOG and Steam use to switch off the quiz.
 
-**Not decoded:** which objects the changed mission files move or add (KU.WLD has one more entry in 473.02), and the MT-32 music data.
+- **Kuwait (473.02).** `KU.WLD` got one more entry, the enemy air base at Kuwait City, and three squares of the map in `KU.3DG` changed: two show the air bases at Riyadh and Kuwait City, one has other hills. The Macintosh has the new entry with 473.01's map ([M47](mac-audit.md#what-dos-has-and-the-macintosh-lacks)).
+
+**Not decoded:** what the 12 bytes less in `LB.WLD` change, and the MT-32 music data.
 
 **The F-19 manual (1988)** is the parent of ours. It says the same about first- and second-generation infrared missiles, shoulder-launched missiles over troops and beam
 riding, so those passages are inherited text. The number table on our p. 139 is not: F-19 used letter grades.
 
 ## Macintosh (2.1.0 and 2.3.2, 1994)
+
+Every routine of 2.1.0 against DOS, and of 2.3.2 against 2.1.0: [the Macintosh audit](mac-audit.md).
 
 D110 to D166 against the 2.3.2 code: [gameplay-audit.md](gameplay-audit.md#mac-232-comparison).
 
@@ -78,6 +82,13 @@ D110 to D166 against the 2.3.2 code: [gameplay-audit.md](gameplay-audit.md#mac-2
   named after the `.GIF` files they came from, which pairs each with its DOS `.PIC`. The cockpit
   ships at 640x480 and 512x384; palette index 64 (cyan) is the chroma key the 3-D scene shows
   through. The HUD is a different implementation: long scrolled tapes, not DOS's drawn lines.
+- **Flight colours.** The day, dusk and night tables and the theatre colours are the DOS game's, byte for byte, but 2.3.2 halves
+  most of the dusk and night ones when it starts (`CODE 2:0580C`), so its nights are darker (60% of the DOS brightness over all the colours). Our default since
+  29 December 2026: [the Macintosh night colours](presentation.md#the-macintosh-night-colours).
+- **Flight graphics.** The Macintosh's own cockpit, instruments and head-up display can be flown with, drawn by the player's own copy:
+  [the Macintosh graphics](mac-graphics.md).
+- **Blacking out.** While the load factor is at its limit of 8 G, 2.1.0 and 2.3.2 fade the whole screen to black, 5% a picture, and back
+  at 10% a picture below it (`CODE 12:02D50`-`02DEE`). The DOS routine (`VGAME 25CA`) has nothing there.
 - **Sound.** 33 `snd ` resources in `F117a Sound` (1.1 MB, 8-bit mono, 7.4-11.1 kHz, named),
   decoded to WAV in the private folder: 20 effects (304-320, and 323-325 for the bay door, hangar
   door and impact), the engine loop (500), three pieces of music (title, death and good mission;

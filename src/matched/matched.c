@@ -14752,6 +14752,7 @@ static int euler_angle(machine_t *m, uint16_t o, uint16_t s_at, uint16_t k_at, u
 static int vgame_angles_from_matrix(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0x2CBA, 0x2E5E)) return 0;
     if (!room(c, 5)) return 0;
     x86_enter(c, 2, 0);
     c->r[R_AX] = (uint16_t)alu_sub(c, 0, ds_get(c, 0x2D9E), 1, 0);
@@ -17356,6 +17357,7 @@ static int vgame_sound_request(machine_t *m)
 static int vgame_scene_finish_walk(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xD87D, 0xD8AF)) return 0;
     if (!room(c, 2)) return 0;
     x86_enter(c, 6, 0);
     c->icount++;
@@ -26967,6 +26969,7 @@ leave_:                                                           /* 0C677 */
 static int vgame_camimage_aircraft_glint(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xC4BB, 0xC5B2)) return 0;
     if (!room(c, 4)) return 0;
     x86_enter(c, 8, 0);
     cpu_push16(c, c->r[R_SI]);
@@ -31297,6 +31300,7 @@ static int vg4_seeker_lamp_start(machine_t *m, uint16_t frame, uint16_t ret_ip, 
 static int vgame_seeker_lamp_cross(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xB27F, 0xB33A)) return 0;
     if (!room(c, 9)) return 0;
     int drawn;
     vg4_seeker_lamp_start(m, 8, 0xB29F, 24, &drawn);
@@ -31383,6 +31387,7 @@ static int vg4_clamp_call(machine_t *m, uint16_t ret_ip, unsigned next, uint16_t
 static int vgame_seeker_lamp_bracket(machine_t *m)
 {
     cpu_t *c = &m->cpu;
+    if (fix_inside(c, 0xB33B, 0xB434)) return 0;
     if (!room(c, 9)) return 0;
     int drawn;
     vg4_seeker_lamp_start(m, 0x0E, 0xB35B, 27, &drawn);
@@ -60964,6 +60969,7 @@ static int vgame_key_bay_doors_and_tail(machine_t *m)
 #define KREC() do { c->r[R_BX]=ds_get(c,0xE574);c->seg[S_ES]=ds_get(c,0xE576); \
     alu_logic(c,(uint32_t)mem_read8(c,phys(c->seg[S_ES],(uint16_t)(c->r[R_BX]+0x72)))&1,0); } while(0)
     if(!room(c,2))return 0;
+    if (fix_inside(c, 0xD173, 0xD2CB) || fix_inside(c, 0xD2DA, 0xD3F9)) return 0;
     KB(2,0xC9AE);KTEST(0x3664,0x10);if(x86_cond(c,5))goto bay_refused;
     KB(3,0xC9B5);KOPB(6,0xE58A,1);KPUSH(0x1F);
     KFAR(0xC98A,0xC98F);
@@ -74469,7 +74475,7 @@ static int vgame_key_view_41(machine_t *m)
 #undef XB
 
 /* VGAME CBF9: one key's arm of the flight key dispatcher (keys_dispatch, entered at
- * C8CA, which has built its frame): < (333Ch), which the research notes read as the view to the left.
+ * C8CA, which has built its frame): < (333Ch), the view to the right (2F9D composes view 43h at the heading plus 4000h).
  * The code itself only stores a number: the view word [C0A6] (bit 7 set selects the outside
  * views) is set to 43h, for the camera cells in the dispatcher's tail and the view compose
  * to act on. The arm then jumps to the dispatcher's common exit at C8FA, which stays the
@@ -74488,7 +74494,7 @@ static int vgame_key_view_43(machine_t *m)
 #undef XB
 
 /* VGAME CC02: one key's arm of the flight key dispatcher (keys_dispatch, entered at
- * C8CA, which has built its frame): M (324Dh), which the research notes read as the view to the right.
+ * C8CA, which has built its frame): M (324Dh), the view to the left (2F9D, 30D0: the heading less 4000h).
  * The code itself only stores a number: the view word [C0A6] (bit 7 set selects the outside
  * views) is set to 42h, for the camera cells in the dispatcher's tail and the view compose
  * to act on. The arm then jumps to the dispatcher's common exit at C8FA, which stays the
@@ -122747,8 +122753,8 @@ static const recomp_override MATCHED[] = {
     { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCC19, vgame_key_camera_angle_right, "key dispatcher arm: , (332Ch), the camera view angle 4000h (right) for the shared tail CC25", 1 },
     { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCC12, vgame_key_camera_angle_forward, "key dispatcher arm: / (352Fh), the camera view angle 0000h (forward) for the shared tail CC25", 1 },
     { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCC0B, vgame_key_camera_angle_left, "key dispatcher arm: m (326Dh), the camera view angle C000h (left) for the shared tail CC25", 1 },
-    { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCC02, vgame_key_view_42, "key dispatcher arm: M: the view to the right, the view word [C0A6] = 42h", 1 },
-    { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCBF9, vgame_key_view_43, "key dispatcher arm: <: the view to the left, the view word [C0A6] = 43h", 1 },
+    { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCC02, vgame_key_view_42, "key dispatcher arm: M: the view to the left, the view word [C0A6] = 42h", 1 },
+    { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCBF9, vgame_key_view_43, "key dispatcher arm: <: the view to the right, the view word [C0A6] = 43h", 1 },
     { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCBF0, vgame_key_view_41, "key dispatcher arm: >: the view to the rear, the view word [C0A6] = 41h", 1 },
     { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCBE7, vgame_key_view_44, "key dispatcher arm: ?: the view ahead, the view word [C0A6] = 44h", 1 },
     { "matched", "VGAME.EXE", VGAME_47304, 0x0000, 0xCBDE, vgame_key_view_front, "key dispatcher arm: F1: the forward view, the view word [C0A6] = 00h", 1 },

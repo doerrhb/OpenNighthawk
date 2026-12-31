@@ -62,6 +62,7 @@ static void begin(drawfeed *f, uint64_t icount)
     fr->seeded = 0;
     fr->len = 0;
     fr->have_compose = 0;
+    fr->map_only = fr->map_first = 0;
     f->presented = 0;
     f->presented_at = 0;
 }
@@ -94,6 +95,17 @@ static void close_open_frame(drawfeed *f, uint64_t icount)
     begin(f, icount);
 }
 
+/* R172: when the game draws its moving map again (11A8, into the block [4058]: the arrow left the window, a zoom, TAC to MAP) that begins like the view's scene, before the view's own
+ * composition. So the step's frame was open already when the composition came, no snapshot was kept, and Remastered's whole picture stood still for two steps. */
+static int map_pass(const drawfeed *f)
+{
+    const machine_t *m = f->marker_machine;
+    if (!f->rerun || !m || !rerun_clean_cuts()) return 0;
+    const uint32_t ds = (uint32_t)m->cpu.seg[S_DS] << 4, arg = ((uint32_t)m->cpu.seg[S_SS] << 4) + (uint16_t)(m->cpu.r[R_SP] + 2);
+    const int view = m->mem[arg & 0xFFFFF] | m->mem[(arg + 1) & 0xFFFFF] << 8;
+    return view && view == (m->mem[(ds + 0x4058) & 0xFFFFF] | m->mem[(ds + 0x4059) & 0xFFFFF] << 8);
+}
+
 static void on_phase(void *user, uint64_t icount)
 {
     drawfeed *f = (drawfeed *)user;
@@ -111,6 +123,7 @@ static void on_phase(void *user, uint64_t icount)
         }
         f->just_flushed = 0;
     }
+    fr->map_only = (!fr->phases ? !fr->have_compose : fr->map_only) && map_pass(f);
     fr->phases++;
     append(fr, 'P', icount, NULL, 0);
 }
@@ -128,7 +141,9 @@ static void on_prim(void *user, uint64_t icount, char kind, const int32_t *v, in
     drawfeed *f = (drawfeed *)user;
     drawfeed_frame *fr = open_frame(f);
     if (kind == 'Z') { f->want_seed = 0; fr->seeded = 1; }
-    if (kind == 'D' && n >= 1 && v[0] == 44) { f->presented = 1; f->presented_at = icount; }
+    if (kind == 'D' && n >= 1 && v[0] == 44) { f->presented = 1; f->presented_at = icount; f->left_at = 0; }
+    /* the whole screen copied away: the game puts a picture of its own over it (the quit question, VGAME 2093) */
+    if (kind == 'C' && n >= 10 && v[8] == 0xA000 && v[9] != 0xA000 && v[6] == 320 && v[7] == 200) f->left_at = icount;
     {   /* the cockpit map's moving marks (map_marks.h) */
         /* The boxed-line routine changes the pen for both pages of every segment.
          * Finish the warning at the next map copy, HUD pass or presentation. */
@@ -157,6 +172,13 @@ static void on_compose(void *user, machine_t *m)
 {
     drawfeed *f = (drawfeed *)user;
     f->marker_machine = m;
+    drawfeed_frame *fr = open_frame(f);
+    if (!f->presented && fr->phases && fr->map_only) {   /* R172: the map was drawn first, and this composition is the open frame's own */
+        rerun_snap_take(&fr->snap, m);
+        fr->have_compose = fr->snap.valid;
+        fr->map_only = 0; fr->map_first = 1;
+        return;
+    }
     if (!f->presented && !f->just_flushed) return;    /* only the composition that will draw the next frame */
     rerun_snap_take(&f->next_snap, m);
     f->have_next_snap = f->next_snap.valid;
@@ -548,10 +570,11 @@ static int run_copy_to(drawlive *r, const drawlive_step *a, const drawlive_step 
     }
     /* After a crash the game waits on a black screen and closes no more steps: the plan stays at the last two steps and t = 1, where the copy meets that wait,
      * runs to its limit (up to 28 ms) and gives nothing. The same steps at the same t give nothing again, so ask only once. */
-    static F117_TLS struct { uint64_t a, b; double t; } none;
-    if (b && none.b && none.a == a->end && none.b == b->end && none.t == t) return 0;
+    static F117_TLS struct { uint64_t a, b; double t; int blocked; } none;
+    if (b && none.b && none.a == a->end && none.b == b->end && (none.blocked || none.t == t)) return 0;      /* (blocked: the step itself meets a disk read, at any t) */
+    const uint64_t blocked = out->blocked;
     if (!rerun_draw(&a->snap, b && b->have_compose ? &b->snap : NULL, t, out, r->check) || out->first < 0) {
-        if (b) { none.a = a->end; none.b = b->end; none.t = t; }
+        if (b) { none.a = a->end; none.b = b->end; none.t = t; none.blocked = rerun_clean_cuts() && out->blocked != blocked; }
         return 0;
     }
     r->rerun_insn += out->insn;
@@ -577,6 +600,11 @@ static const uint8_t *draw_copy(drawlive *r, const drawlive_step *a, const drawl
     for (int k = 0; k < 2; k++) {
         const interp_rec *wb = step_marks(b, k);
         if (wa[k] && wb) n[k] = map_marks_blend(wa[k]->v, wa[k]->n, wb->v, wb->n, t, 0, marks[k]);
+        if (!wa[k] && wb && a->map_first) wa[k] = wb;          /* R172: from TAC to MAP the game marks the new map a step later; here the marks stand on it from the start */
+        if (l->slide && wa[k] && wa[k]->n >= MW_HEAD && wa[k]->n <= MAP_MARKS_WORDS) {      /* the map on its way to a new centre (R170) */
+            if (!n[k]) { n[k] = wa[k]->n; memcpy(marks[k], wa[k]->v, (size_t)n[k] * sizeof *marks[k]); }
+            marks[k][MW_PX] = l->slide_px; marks[k][MW_PY] = l->slide_py;
+        }
     }
     for (int i = l->first; i < l->nrec; i++) {
         const char kind = l->rec[i].kind;
@@ -600,6 +628,15 @@ void drawlive_prepare_rerun_to(drawlive *r, drawlive_plan *plan, rerun_list *out
     const int ia = plan->sa >= 0 ? plan->sa : (r->smooth ? r->im : r->ia), ib = plan->sb >= 0 ? plan->sb : r->ib;
     if (ia < 0 || ib < 0) return;
     plan->rerun_ready = run_copy_to(r, &r->step[ia], &r->step[ib], plan->t, out);
+    {   static int on = -1; if (on < 0) on = getenv("F117_COPY_FAIL_LOG") != NULL;     /* diagnostic: every picture asked of the copy: its two steps, whether they composed, and the result */
+        if (on) fprintf(stderr, "[copy] %llu (%d) to %llu (%d) t %.3f: %s\n", (unsigned long long)r->step[ia].snap.m.cpu.icount, r->step[ia].have_compose,
+                        (unsigned long long)r->step[ib].snap.m.cpu.icount, r->step[ib].have_compose, plan->t, plan->rerun_ready ? "drawn" : "none");
+    }
+    if (!plan->rerun_ready && rerun_clean_cuts() && ia != ib && r->step[ib].have_compose && run_copy_to(r, &r->step[ib], NULL, 0, out)) {
+        /* R167: the older step loads a new cockpit's picture from the disk, which a copy may not do, so nothing can be drawn between the two steps. The newer one, as it
+         * begins, is the first whole picture of the new view: it is shown until its own interval starts, instead of the half-drawn page (the window black or without its lights). */
+        plan->sa = plan->sb = ib; plan->t = 0; plan->rerun_ready = 1;
+    }
 }
 void drawlive_prepare_rerun(drawlive *r, drawlive_plan *plan)
 {
@@ -726,7 +763,7 @@ static void replay_available(drawlive *r, const drawfeed_frame *fr)
             if (r->scale) memcpy(r->pending_hires, r->hr, sizeof *r->hr);
         }
         r->pending_seq = fr->seq;
-        r->pending_at = 0;
+        r->pending_at = 0; r->pending_phases = 0;
         r->pending_active = 1;
         r->pending_prehud_have = 0;
         r->pending_ord = 0; r->nheld = 0;
@@ -744,6 +781,10 @@ static void replay_available(drawlive *r, const drawfeed_frame *fr)
         const size_t at_before = r->pending_at;   /* (where this record starts: a held record is read again from here) */
         if (!drawfeed_next(fr, &r->pending_at, &kind, &icount, &v, &n)) break;
         const size_t rec_at = at_before;
+        if (kind == 'P' && ++r->pending_phases == 2 && fr->map_first && r->interp) {      /* R172: a copy of this step begins at the view's composition, with the new map drawn already */
+            drawlist_copy(&r->pending_start, &r->list);
+            if (r->scale) memcpy(r->pending_hires, r->hr, sizeof *r->hr);
+        }
         if (r->pending_prehud_building && !r->pending_prehud_have) {
             /* R54: the snapshot list is fed every record, except that a run of light records (the weapon box's outline edges B and L, library lines and their
              * state N, n, X, K, blits C, sprites S, the panel record p, text T, H) is held back until a heavy record (a fill, a span, a seed...) releases it.
@@ -815,6 +856,10 @@ static void close_frame(drawlive *r, drawfeed *f, const drawfeed_frame *fr)
     }
     const double c0 = probe_ms();
     r->exact++;
+    {   static int on = -1; if (on < 0) on = getenv("F117_COPY_FAIL_LOG") != NULL;     /* diagnostic: every frame that closed */
+        if (on) fprintf(stderr, "[frame] %llu from %llu to %llu: %d scenes, composed %d\n", (unsigned long long)fr->seq, (unsigned long long)fr->start, (unsigned long long)fr->end,
+                        fr->phases, fr->have_compose);
+    }
     qlock(r);
     const int k = free_step(r);
     qunlock(r);
@@ -837,10 +882,11 @@ static void close_frame(drawlive *r, drawfeed *f, const drawfeed_frame *fr)
     const double c1 = probe_ms();
     memcpy(s->picture, disp->b, 64000);
     const double c2 = probe_ms();
-    if (r->scale) take_fine(r, disp, s->picture_hi, s->picture_tag);
+    if (r->scale) { take_fine(r, disp, s->picture_hi, s->picture_tag); s->sky = r->hr->sky; }
     const double c3 = probe_ms();
     s->seq = fr->seq;
     s->end = fr->end;
+    s->map_first = fr->map_first;
     s->ok = 1;
     interp_pairing_free(s->pair);
     s->pair = NULL;
@@ -902,6 +948,7 @@ static void take_frame(drawfeed *f, drawfeed_frame *w)
     memcpy(w->display, s->display, sizeof w->display);
     rerun_snap_swap(&w->snap, &s->snap);
     w->have_compose = s->have_compose; s->have_compose = 0;
+    w->map_first = s->map_first;
     f->head = (f->head + 1) % DRAWFEED_FRAMES;
     f->count--;
 }
@@ -1048,6 +1095,14 @@ int drawlive_update(drawlive *r, drawfeed *f)
     return taken;
 }
 
+const sky_bands *drawlive_shown_sky(const drawlive *r)
+{
+    if (!r->scale || !r->shown_hi) return NULL;
+    if (r->shown_hi == r->inter_hi) return &r->scratch_hr->sky;         /* an in-between picture: drawn with this state */
+    for (int k = 0; k < DRAWLIVE_POOL; k++) if (r->step[k].picture_hi == r->shown_hi) return &r->step[k].sky;
+    return NULL;
+}
+
 void drawlive_steps(const drawlive *r, const drawlive_step **older, const drawlive_step **newer)
 {
     const int prev = r->smooth ? r->im : r->ia;
@@ -1064,6 +1119,7 @@ int drawlive_current(const drawlive *r, const machine_t *m)
     static int shake = -1; if (shake < 0) { const char *e = getenv("F117_REMASTER_SHAKE"); shake = !(e && atoi(e) == 0); }
     const int start_ok = m->scan_start == 0 || (shake && m->scan_start <= 12 && (m->scan_start & 3) == 0);
     if (!r->shown || m->video_mode != 0x13 || !start_ok || strcmp(dos_current_program(m), "VGAME.EXE")) return 0;
+    if (r->left_at && *r->left_at) return 0;   /* its palette is already up: the last frame would show in the wrong colours for a moment (R147) */
     if (m->cpu.icount - r->picture_end < m->ips / 4) return 1;
     /* R53: keep the fine/Remastered cockpit during blocking in-flight stalls
      * (such as "Cleared for takeoff" speech) while VRAM still holds the exact
